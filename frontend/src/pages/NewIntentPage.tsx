@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Loader2, Ticket } from 'lucide-react';
@@ -33,6 +35,7 @@ type SelectedSource = NonNullable<CreateIntentInput['source']> & {
 };
 
 export default function NewIntentPage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -78,20 +81,20 @@ export default function NewIntentPage() {
     try {
       selected.forEach(validateAttachmentFile);
       if (attachments.length + selected.length > MAX_ATTACHMENTS) {
-        throw new Error('Attach up to 50 files.');
+        throw new Error(t('intent.fileLimit'));
       }
       const totalBytes =
         attachments.reduce((sum, { file }) => sum + file.size, 0) +
         selected.reduce((sum, file) => sum + file.size, 0);
       if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
-        throw new Error('Attachments cannot exceed 25 MB in total.');
+        throw new Error(t('intent.sizeLimit'));
       }
       setAttachments((current) => [
         ...current,
         ...selected.map((file) => ({ id: crypto.randomUUID(), file })),
       ]);
     } catch (cause) {
-      setAttachmentError(cause instanceof Error ? cause.message : 'Could not attach files');
+      setAttachmentError(cause instanceof Error ? cause.message : t('intent.attachError'));
     }
   };
 
@@ -188,7 +191,7 @@ export default function NewIntentPage() {
         },
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Failed to create draft');
+      setError(cause instanceof Error ? cause.message : t('intent.draftError'));
     } finally {
       creatingRef.current = false;
       setBusy(false);
@@ -235,23 +238,22 @@ export default function NewIntentPage() {
       );
     } catch (cause) {
       if (request === requestRef.current)
-        setError(cause instanceof Error ? cause.message : 'Could not import issue');
+        setError(cause instanceof Error ? cause.message : t('intent.importError'));
     } finally {
       if (request === requestRef.current) setBusy(false);
     }
   };
 
   if (loading) return <Skeleton className="h-[400px] rounded-lg" />;
-  if (!project) return <p className="text-destructive">Space not found</p>;
+  if (!project) return <p className="text-destructive">{t('space.notFound')}</p>;
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-      <PageHeader title="New Intent" />
+      <PageHeader title={t('intent.newHeading')} />
       <IntentWizardProgress step={1} />
       {testReleaseMode && (
         <p role="status" className="rounded-md border bg-muted p-3 text-sm">
-          Version validation: this draft uses the selected release without publishing it to other
-          users. Platform administrator access is required.
+          {t('intent.validation')}
         </p>
       )}
       {sourceIntent && (
@@ -259,15 +261,14 @@ export default function NewIntentPage() {
           role="status"
           className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground"
         >
-          Started from{' '}
+          {t('intent.source')}{' '}
           <span className="font-medium text-foreground">
             {sourceIntent.title || sourceIntent.id}
           </span>
           {sourceIntent.methodologyRelease?.upstreamVersion
             ? ` (AI-DLC ${sourceIntent.methodologyRelease.upstreamVersion})`
             : ''}
-          . The original intent is unchanged and stays on its version; this new intent recomputes
-          its plan on the version you choose in the next step.
+          {uiI18n.t('newIntentPage.theOriginalIntentIsUnchangedAndStays')}
         </p>
       )}
       {sourceIntentFailed && (
@@ -275,7 +276,7 @@ export default function NewIntentPage() {
           role="status"
           className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground"
         >
-          Could not load the source intent — starting from a blank intent instead.
+          {t('intent.sourceError')}
         </p>
       )}
       {importWarning && (
@@ -292,9 +293,9 @@ export default function NewIntentPage() {
         <Disclosure
           variant="card"
           icon={<Ticket aria-hidden="true" />}
-          title="Start from an issue"
+          title={t('intent.startFromIssue')}
           summary={source ? formatTrackerSourceLabel(source) : undefined}
-          description="The issue title and description seed this intent. You can edit both afterwards."
+          description={t('intent.issueSeedHint')}
           headingLevel={2}
           open={showIssues}
           onOpenChange={setShowIssues}
@@ -311,8 +312,8 @@ export default function NewIntentPage() {
       <div className="space-y-5">
         <div className="space-y-1.5">
           <div className="flex items-center gap-1">
-            <Label htmlFor="intent-title">Title</Label>
-            <span className="text-destructive" title="Required" aria-hidden="true">
+            <Label htmlFor="intent-title">{t('common.title')}</Label>
+            <span className="text-destructive" title={t('common.required')} aria-hidden="true">
               *
             </span>
           </div>
@@ -322,15 +323,15 @@ export default function NewIntentPage() {
             className="bg-card"
             value={title}
             disabled={busy || readOnly}
-            placeholder="e.g. Add user authentication"
+            placeholder={t('intent.titlePlaceholder')}
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1">
-              <Label htmlFor="intent-prompt">Description</Label>
-              <span className="text-destructive" title="Required" aria-hidden="true">
+              <Label htmlFor="intent-prompt">{t('common.description')}</Label>
+              <span className="text-destructive" title={t('common.required')} aria-hidden="true">
                 *
               </span>
             </div>
@@ -340,7 +341,7 @@ export default function NewIntentPage() {
                 className="flex items-center gap-1.5 text-xs text-muted-foreground"
               >
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                Importing issue…
+                {t('intent.importingIssue')}
               </span>
             )}
           </div>
@@ -351,7 +352,7 @@ export default function NewIntentPage() {
             className="min-h-24 resize-y bg-card"
             value={prompt}
             disabled={busy || readOnly}
-            placeholder="Describe what to build — e.g. Implement authentication with SSO…"
+            placeholder={t('intent.promptPlaceholder')}
             onChange={(e) => setPrompt(e.target.value)}
           />
         </div>
@@ -368,7 +369,7 @@ export default function NewIntentPage() {
           onRemove={removeAttachment}
           getFileUrl={async (id) => {
             const attachment = attachments.find((item) => item.id === id);
-            if (!attachment) throw new Error('Attachment not found');
+            if (!attachment) throw new Error(t('intent.noAttachment'));
             let url = attachmentUrls.current.get(id);
             if (!url) {
               url = URL.createObjectURL(attachment.file);
@@ -380,13 +381,14 @@ export default function NewIntentPage() {
       </div>
       <div className="flex justify-between">
         <Button variant="outline" disabled={busy} onClick={() => navigate(`/space/${projectId}`)}>
-          Cancel
+          {t('common.cancel')}
         </Button>
         <Button
           disabled={busy || readOnly || !title.trim() || !prompt.trim()}
           onClick={() => create(2)}
         >
-          {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Next
+          {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          {t('common.next')}
         </Button>
       </div>
     </div>

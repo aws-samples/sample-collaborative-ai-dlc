@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { AutonomyLevel } from '@/services/workflows';
 
 export const AUTONOMY_STYLES: Record<
@@ -6,20 +7,38 @@ export const AUTONOMY_STYLES: Record<
 > = {
   'self-halting': {
     dot: 'bg-emerald-500',
-    label: 'self-halting',
-    chipLabel: 'Auto',
-    tooltip: 'Gate: fully autonomous — no human approval required',
+    get label() {
+      return uiI18n.t('stageEditor.selfHalting');
+    },
+    get chipLabel() {
+      return uiI18n.t('autonomy.auto');
+    },
+    get tooltip() {
+      return uiI18n.t('autonomy.gateFullyAutonomousNoHumanApprovalRequired');
+    },
   },
   mixed: {
     dot: 'bg-amber-500',
-    label: 'mixed',
-    chipLabel: 'Mixed',
-    tooltip: 'Gate: mixed autonomy — some steps need human input',
+    get label() {
+      return uiI18n.t('workflowInsights.mixed');
+    },
+    get chipLabel() {
+      return uiI18n.t('autonomy.mixed');
+    },
+    get tooltip() {
+      return uiI18n.t('autonomy.gateMixedAutonomySomeStepsNeedHuman');
+    },
   },
   'human-gated': {
     dot: 'bg-rose-500',
-    label: 'human-gated',
-    chipLabel: 'Human gate',
-    tooltip: 'Gate: human validation required — click the chip to configure in the stage editor',
+    get label() {
+      return uiI18n.t('stageEditor.humanGated');
+    },
+    get chipLabel() {
+      return uiI18n.t('autonomy.humanGate');
+    },
+    get tooltip() {
+      return uiI18n.t('autonomy.gateHumanValidationRequiredClickTheChip');
+    },
   },
 };

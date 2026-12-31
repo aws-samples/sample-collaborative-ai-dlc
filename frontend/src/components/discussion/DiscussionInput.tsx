@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { SendHorizontal, AtSign, Bot } from 'lucide-react';
@@ -49,6 +50,7 @@ export function DiscussionInput({
   hasAttachments = false,
   sendBlocked = false,
 }: Props) {
+  const { t } = useTranslation();
   const [value, setValue] = useState('');
   const [mentioned, setMentioned] = useState<Map<string, string>>(new Map()); // userId → label
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -152,7 +154,7 @@ export function DiscussionInput({
       {suggestions.length > 0 && (
         <div className="absolute bottom-full left-3 mb-1 w-64 rounded-md border bg-popover shadow-md z-10 py-1">
           <p className="px-2 py-0.5 text-2xs text-muted-foreground flex items-center gap-1">
-            <AtSign className="h-2.5 w-2.5" /> Mention a member
+            <AtSign className="h-2.5 w-2.5" /> {t('discussionInput.mentionAMember')}
           </p>
           {suggestions.map((suggestion, i) => (
             <button
@@ -200,7 +202,7 @@ export function DiscussionInput({
             rows={1}
             value={value}
             disabled={disabled}
-            placeholder="Write a message..."
+            placeholder={t('discussionInput.writeAMessage')}
             className={cn(
               'block w-full min-w-0 resize-none rounded-md border bg-background px-3 py-2 text-sm leading-5',
               'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
@@ -253,7 +255,7 @@ export function DiscussionInput({
           className="h-10 w-10 shrink-0"
           onClick={send}
           disabled={disabled || sendBlocked || (!value.trim() && !hasAttachments)}
-          aria-label="Send message"
+          aria-label={t('discussionInput.sendMessage')}
         >
           <SendHorizontal className="h-4 w-4" />
         </Button>

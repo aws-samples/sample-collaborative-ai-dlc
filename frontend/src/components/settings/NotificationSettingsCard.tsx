@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // The Notifications card of the account settings: for each registered kind of
 // notification, whether the person gets it at all, and on which of the
 // delivery channels the platform has set up besides the bell.
@@ -37,6 +38,7 @@ const sameChoice = (a: Choice, b: Choice) =>
   a.channels.every((channel) => b.channels.includes(channel));
 
 export function NotificationSettingsCard() {
+  const { t } = useTranslation();
   const settings = useQuery({
     ...personalNotificationSettingsQuery(),
     enabled: querySessionOpen,
@@ -84,15 +86,15 @@ export function NotificationSettingsCard() {
   return (
     <SettingsCard
       icon={<Bell />}
-      title="Notifications"
-      description="Choose which kinds of notification you get. A kind you switch off no longer reaches you: not under the bell and not on a delivery channel."
+      title={t('navigation.notifications')}
+      description={t('account.notificationHint')}
     >
       {settings.isPending ? (
-        <Skeleton className="h-24 w-full" label="Loading notification settings" />
+        <Skeleton className="h-24 w-full" label={t('account.loading')} />
       ) : !settings.data ? (
         <div className="flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-destructive">
-            Couldn&apos;t load your notification settings.
+            {t('account.loadError')}
           </p>
           <Button
             variant="outline"
@@ -100,7 +102,7 @@ export function NotificationSettingsCard() {
             onClick={() => void settings.refetch()}
             loading={settings.isFetching}
           >
-            Try again
+            {t('notifications.tryAgain')}
           </Button>
         </div>
       ) : (
@@ -110,17 +112,20 @@ export function NotificationSettingsCard() {
               className="rounded-lg border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
               data-testid="notification-settings-no-channels"
             >
-              No delivery channel is available on this platform yet, so the kinds you switch on
-              reach you under the bell only.
+              {t('account.bellOnly')}
             </p>
           ) : (
-            <ul className="space-y-1.5" aria-label="Delivery channels">
+            <ul className="space-y-1.5" aria-label={t('account.channels')}>
               {channels.map((channel) => (
                 <li key={channel.id} className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-medium">{channel.label}</span>
                   <ConfigStatusBadge
                     status={channel.state === 'configured' ? 'configured' : 'none'}
-                    label={channel.state === 'configured' ? 'Available' : 'Not available'}
+                    label={
+                      channel.state === 'configured'
+                        ? t('account.available')
+                        : t('account.unavailable')
+                    }
                   />
                   <span className="text-muted-foreground">{channel.description}</span>
                 </li>
@@ -149,7 +154,10 @@ export function NotificationSettingsCard() {
                   </div>
                   {choice.enabled && available.length > 0 && (
                     <fieldset className="flex flex-wrap gap-x-4 gap-y-1.5">
-                      <legend className="sr-only">{type.label}: delivery channels</legend>
+                      <legend className="sr-only">
+                        {type.label}
+                        {t('account.channelSuffix')}
+                      </legend>
                       {available.map((channel) => (
                         <label key={channel.id} className="flex items-center gap-2 text-xs">
                           <input
@@ -179,9 +187,9 @@ export function NotificationSettingsCard() {
             onClick={save}
             disabled={!changed}
             saving={saving}
-            label="Save notifications"
+            label={t('account.save')}
             result={saveResult}
-            errorMessage="Couldn't save your notification settings. Try again."
+            errorMessage={t('account.saveError')}
           />
         </div>
       )}

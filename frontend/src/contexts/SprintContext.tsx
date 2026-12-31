@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
@@ -180,7 +181,9 @@ export function SprintProvider({ children }: { children: ReactNode }) {
         reloadGraph(),
       ]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load sprint data');
+      setError(
+        err instanceof Error ? err.message : uiI18n.t('sprintContext.failedToLoadSprintData'),
+      );
     } finally {
       setLoading(false);
     }

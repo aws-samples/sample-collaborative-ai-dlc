@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useState } from 'react';
 import {
   AlertDialog,
@@ -21,7 +22,7 @@ import { NativeExportSetupDialog } from '@/components/intent/NativeExportSetupDi
 import { nativeExportErrorMessage } from '@/components/intent/nativeExportError';
 import { useReturnFocus } from '@/components/intent/useReturnFocus';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { VIEW_ONLY_REASON } from '@/lib/intentActions';
+import { viewOnlyReason } from '@/lib/intentActions';
 import {
   intentsService,
   type Intent,
@@ -30,7 +31,8 @@ import {
 } from '@/services/intents';
 
 const NON_EXPORTABLE_STATUSES: ReadonlySet<Intent['status']> = new Set(['DRAFT', 'CREATED']);
-const EXPORT_UNAVAILABLE_REASON = 'Not available before the workflow starts';
+const exportUnavailableReason = () =>
+  uiI18n.t('useWorkspaceExport.notAvailableBeforeTheWorkflowStarts');
 const EXPORT_HARNESSES: Array<{ value: NativeExportHarness; label: string }> = [
   { value: 'claude', label: 'Claude' },
   { value: 'codex', label: 'Codex' },
@@ -69,11 +71,11 @@ export function useWorkspaceExport({
 
   const { readOnly } = useSpacePermissions();
   const disabledReason = readOnly
-    ? VIEW_ONLY_REASON
+    ? viewOnlyReason()
     : NON_EXPORTABLE_STATUSES.has(intent.status)
-      ? EXPORT_UNAVAILABLE_REASON
+      ? exportUnavailableReason()
       : exporting
-        ? 'Preparing workspace…'
+        ? uiI18n.t('useWorkspaceExport.preparingWorkspace')
         : undefined;
 
   const run = async () => {
@@ -106,24 +108,29 @@ export function useWorkspaceExport({
       >
         <AlertDialogContent onCloseAutoFocus={returnFocus}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Continue outside Collaborative AI-DLC?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {uiI18n.t('useWorkspaceExport.continueOutsideCollaborativeAIDLC')}
+            </AlertDialogTitle>
             <AlertDialogDescription className="break-words">
               {intent.status === 'RUNNING'
-                ? 'This download uses the latest completed workflow checkpoint and excludes the stage currently in progress. '
-                : 'This download creates a point-in-time workspace. '}
-              Work completed locally, including decisions, approvals, artifacts, and code changes,
-              will not be synchronized back to this intent or included in its traceability history.
+                ? uiI18n.t('useWorkspaceExport.thisDownloadUsesTheLatestCompletedWorkflow')
+                : uiI18n.t('useWorkspaceExport.thisDownloadCreatesAPointInTime')}
+              {uiI18n.t(
+                'useWorkspaceExport.workCompletedLocallyIncludingDecisionsApprovalsArtifacts',
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-1.5">
-            <Label htmlFor="workspace-export-harness">Agent tool for the workspace</Label>
+            <Label htmlFor="workspace-export-harness">
+              {uiI18n.t('useWorkspaceExport.agentToolForTheWorkspace')}
+            </Label>
             <Select
               value={activeHarness ?? ''}
               onValueChange={(value) => setHarness(value as NativeExportHarness)}
               disabled={exporting}
             >
               <SelectTrigger id="workspace-export-harness" className="w-full sm:w-64">
-                <SelectValue placeholder="Choose an agent tool" />
+                <SelectValue placeholder={uiI18n.t('useWorkspaceExport.chooseAnAgentTool')} />
               </SelectTrigger>
               <SelectContent>
                 {EXPORT_HARNESSES.map((option) => (
@@ -135,7 +142,7 @@ export function useWorkspaceExport({
             </Select>
           </div>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={exporting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={exporting}>{uiI18n.t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={exporting}
               onClick={(event) => {
@@ -143,7 +150,9 @@ export function useWorkspaceExport({
                 void run();
               }}
             >
-              {exporting ? 'Preparing workspace…' : 'Download workspace'}
+              {exporting
+                ? uiI18n.t('useWorkspaceExport.preparingWorkspace')
+                : uiI18n.t('intent.download')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

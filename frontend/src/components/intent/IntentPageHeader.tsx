@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { PageHeader } from '@/components/ui/page-header';
@@ -39,6 +40,7 @@ function pillSince(
 }
 
 function EndedAgo({ at }: { at: string | null | undefined }) {
+  const { t } = useTranslation();
   const age = ageLabel(at);
   if (!at || !age) return null;
   return (
@@ -47,7 +49,7 @@ function EndedAgo({ at }: { at: string | null | undefined }) {
       title={formatAbsolute(at)}
       className="text-xs text-muted-foreground tabular-nums"
     >
-      {age} ago
+      {age} {t('intentPageHeader.ago')}
     </time>
   );
 }
@@ -79,6 +81,7 @@ export function IntentPageHeader({
   stages,
   actions,
 }: IntentPageHeaderProps) {
+  const { t } = useTranslation();
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   const oldestOpenWait =
     intent.status === 'WAITING' && gates && stages
@@ -90,7 +93,7 @@ export function IntentPageHeader({
   return (
     <PageHeader
       className={INTENT_HEADER_CLASS}
-      title={intent.title?.trim() || 'Intent'}
+      title={intent.title?.trim() || t('intent.singular')}
       status={
         <StatusPill
           kind="intent"
@@ -113,13 +116,17 @@ export function IntentPageHeader({
             </span>
           ) : null}
           {intent.scope ? (
-            <Badge variant="outline" size="sm" aria-label={`Scope: ${humanizeSlug(intent.scope)}`}>
+            <Badge
+              variant="outline"
+              size="sm"
+              aria-label={t('intentPageHeader.scopeValue', { value: humanizeSlug(intent.scope) })}
+            >
               {humanizeSlug(intent.scope)}
             </Badge>
           ) : null}
           {autonomous ? (
             <Badge variant="outline" size="sm" data-testid="construction-autonomy-badge">
-              Autonomous construction
+              {t('intentInitialConfiguration.autonomousConstruction')}
             </Badge>
           ) : null}
         </>

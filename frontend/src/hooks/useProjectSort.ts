@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useCallback, useSyncExternalStore } from 'react';
 import { intentAttention } from '@/lib/sprintStatus';
 
@@ -8,10 +9,18 @@ import { intentAttention } from '@/lib/sprintStatus';
 export type ProjectSort = 'attention' | 'activity' | 'created' | 'name';
 
 export const PROJECT_SORT_LABELS: Record<ProjectSort, string> = {
-  attention: 'Needs attention first',
-  activity: 'Last activity',
-  created: 'Recently created',
-  name: 'Name (A–Z)',
+  get attention() {
+    return uiI18n.t('space.attentionFirst');
+  },
+  get activity() {
+    return uiI18n.t('work.lastActivity');
+  },
+  get created() {
+    return uiI18n.t('space.recent');
+  },
+  get name() {
+    return uiI18n.t('space.alphabetical');
+  },
 };
 
 const STORAGE_KEY = 'aidlc.projectSort';

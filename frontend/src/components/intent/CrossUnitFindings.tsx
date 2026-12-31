@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { formatTimelineTimestamp } from '@/lib/timeAgo';
@@ -117,5 +118,5 @@ export function CrossUnitFindingsReport({
   );
 }
 
-export const CROSS_UNIT_FINDINGS_NOTE =
-  'The reviewer judged this unit only on what its author may change. These findings belong to other units or a shared contract: they are not counted towards the verdict and were not sent to the author.';
+export const crossUnitFindingsNote = () =>
+  uiI18n.t('crossUnitFindings.theReviewerJudgedThisUnitOnlyOn');

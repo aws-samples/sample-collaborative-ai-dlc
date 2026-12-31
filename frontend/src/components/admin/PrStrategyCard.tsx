@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { GitPullRequestArrow } from 'lucide-react';
 import { agentsService, type AgentSettings } from '@/services/agents';
@@ -15,6 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 type PlatformPrStrategy = NonNullable<AgentSettings['prStrategy']>;
 
 export function PrStrategyCard() {
+  const { t } = useTranslation();
   const [saved, setSaved] = useState<PlatformPrStrategy>('intent-pr');
   const [value, setValue] = useState<PlatformPrStrategy>('intent-pr');
   const [loading, setLoading] = useState(true);
@@ -30,7 +33,11 @@ export function PrStrategyCard() {
         setSaved(strategy);
         setValue(strategy);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load setting'))
+      .catch((err) =>
+        setError(
+          err instanceof Error ? err.message : uiI18n.t('laneSyncPolicyCard.failedToLoadSetting'),
+        ),
+      )
       .finally(() => setLoading(false));
   }, []);
 
@@ -44,7 +51,7 @@ export function PrStrategyCard() {
       setResult('saved');
     } catch (err) {
       setResult('error');
-      setError(err instanceof Error ? err.message : 'Failed to save setting');
+      setError(err instanceof Error ? err.message : t('laneSyncPolicyCard.failedToSaveSetting'));
     } finally {
       setSaving(false);
     }
@@ -53,8 +60,8 @@ export function PrStrategyCard() {
   return (
     <SettingsCard
       icon={<GitPullRequestArrow />}
-      title="Pull request delivery"
-      description="Default delivery strategy for spaces that inherit the platform setting."
+      title={t('settings.delivery')}
+      description={t('prStrategyCard.defaultDeliveryStrategyForSpacesThatInherit')}
     >
       {loading ? (
         <Skeleton className="h-9 w-full" />
@@ -65,19 +72,22 @@ export function PrStrategyCard() {
             onValueChange={(next) => setValue(next as PlatformPrStrategy)}
             disabled={saving}
           >
-            <SelectTrigger aria-label="Platform PR strategy" className="h-9 text-sm">
+            <SelectTrigger
+              aria-label={t('prStrategyCard.platformPRStrategy')}
+              className="h-9 text-sm"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="intent-pr">Intent PR</SelectItem>
-              <SelectItem value="pr-per-unit">PR per unit</SelectItem>
+              <SelectItem value="intent-pr">{t('settings.intentPr')}</SelectItem>
+              <SelectItem value="pr-per-unit">{t('settings.unitPr')}</SelectItem>
             </SelectContent>
           </Select>
           <SaveStatusButton
             onClick={save}
             disabled={value === saved}
             saving={saving}
-            label="Save default"
+            label={t('laneSyncPolicyCard.saveDefault')}
             result={result}
             errorMessage={error}
           />

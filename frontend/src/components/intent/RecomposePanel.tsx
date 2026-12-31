@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Recompose panel — in-flight reshape of a parked (WAITING) or FAILED run.
 // Two producers of the same validated change: the composer agent (in-flight
 // mode, frozen progress enforced server-side) and a manual grid edit. Either
@@ -53,6 +55,7 @@ export function RecomposePanel({
   workflowVersion,
   onRelaunched,
 }: Props) {
+  const { t } = useTranslation();
   const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
   const [phases, setPhases] = useState<PhaseNode[]>([]);
   const [grid, setGrid] = useState<Record<string, 'EXECUTE' | 'SKIP'> | null>(null);
@@ -88,7 +91,11 @@ export function RecomposePanel({
           if (hasPinnedRelease) setPhases(c.phases ?? []);
         }
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load the workflow'));
+      .catch((e) =>
+        setError(
+          e instanceof Error ? e.message : uiI18n.t('recomposePanel.failedToLoadTheWorkflow'),
+        ),
+      );
     if (!hasPinnedRelease) {
       workflowsService
         .get(workflowId, workflowVersion)
@@ -234,7 +241,7 @@ export function RecomposePanel({
     return Object.fromEntries(
       [...requiredStageIds]
         .filter((stageId) => !otherwiseLocked.has(stageId))
-        .map((stageId) => [stageId, 'Required stage: stage skipping is off for this intent']),
+        .map((stageId) => [stageId, uiI18n.t('recomposePanel.requiredStageStageSkippingIsOffFor')]),
     );
   }, [frozen, orderedNodes, progressBoundaryIndex, requiredStageIds]);
   const droppedRequired = (candidate: Record<string, 'EXECUTE' | 'SKIP'>) =>
@@ -268,7 +275,7 @@ export function RecomposePanel({
       });
       setSessions((prev) => [...prev, session]);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Compose failed');
+      setError(e instanceof Error ? e.message : t('composePanel.composeFailed'));
     } finally {
       setComposing(false);
     }
@@ -299,7 +306,7 @@ export function RecomposePanel({
       await onRelaunched();
       onOpenChange(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Recompose failed');
+      setError(e instanceof Error ? e.message : t('recomposePanel.recomposeFailed'));
     } finally {
       setApplying(false);
     }
@@ -314,12 +321,12 @@ export function RecomposePanel({
         data-testid="recompose-dialog"
       >
         <DialogHeader className="border-b px-6 py-5">
-          <DialogTitle>Reshape remaining stages</DialogTitle>
+          <DialogTitle>{t('intent.reshape')}</DialogTitle>
           <DialogDescription>
-            Completed and running stages stay locked.{' '}
+            {t('recomposePanel.completedAndRunningStagesStayLocked')}{' '}
             {skippingDisabled
-              ? 'Stage skipping is off for this intent, so required stages stay on. Other pending stages can be added or removed.'
-              : 'Pending stages can be added or removed.'}
+              ? t('recomposePanel.stageSkippingIsOffForThisIntent')
+              : t('recomposePanel.pendingStagesCanBeAddedOrRemoved')}
           </DialogDescription>
         </DialogHeader>
 
@@ -335,7 +342,7 @@ export function RecomposePanel({
             <Input
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
-              placeholder="Optional steering for the composer, e.g. skip the NFR work…"
+              placeholder={t('recomposePanel.optionalSteeringForTheComposerEG')}
               className="text-sm"
               disabled={composing || pending || applying}
               data-testid="recompose-instructions"
@@ -352,13 +359,14 @@ export function RecomposePanel({
               ) : (
                 <Sparkles className="mr-1.5 h-3.5 w-3.5" />
               )}
-              {pending ? 'Composing…' : 'Ask composer'}
+              {pending ? t('composePanel.composing') : t('recomposePanel.askComposer')}
             </Button>
           </div>
 
           {latestInflight?.state === 'FAILED' && (
             <p className="text-xs text-destructive" data-testid="recompose-compose-failed">
-              Compose failed: {latestInflight.failureReason ?? 'unknown reason'}
+              {t('composePanel.composeFailed2')}{' '}
+              {latestInflight.failureReason ?? uiI18n.t('common.unknownReason')}
             </p>
           )}
 
@@ -368,13 +376,14 @@ export function RecomposePanel({
               data-testid="recompose-proposal"
             >
               <p className="text-sm font-medium">
-                Composer proposal: {latestInflight.proposal.scope}
+                {t('recomposePanel.composerProposal')} {latestInflight.proposal.scope}
               </p>
               {latestInflight.validation?.summary && (
                 <p className="text-xs text-foreground">
-                  Runs {latestInflight.validation.summary.executedStages} of{' '}
-                  {latestInflight.validation.summary.totalStages} stages ·{' '}
-                  {latestInflight.validation.summary.approvalGates} approval gates
+                  {t('recomposePanel.runs')} {latestInflight.validation.summary.executedStages}{' '}
+                  {t('questionEditor.of')} {latestInflight.validation.summary.totalStages}{' '}
+                  {t('recomposePanel.stages')} {latestInflight.validation.summary.approvalGates}{' '}
+                  {t('recomposePanel.approvalGates')}
                 </p>
               )}
               {latestInflight.proposal.rationale.length > 0 && (
@@ -403,7 +412,7 @@ export function RecomposePanel({
                 data-testid="recompose-apply-proposal"
               >
                 {applying && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                Apply &amp; relaunch
+                {t('recomposePanel.applyRelaunch')}
               </Button>
               {droppedRequired(latestInflight.proposal.grid).length > 0 && (
                 <p
@@ -412,9 +421,9 @@ export function RecomposePanel({
                   className="text-xs text-destructive"
                   data-testid="recompose-proposal-required"
                 >
-                  Stage skipping is off for this intent, and this proposal drops required stages:{' '}
-                  {droppedRequired(latestInflight.proposal.grid).join(', ')}. Ask the composer
-                  again, or edit the grid below.
+                  {t('recomposePanel.stageSkippingIsOffForThisIntent2')}{' '}
+                  {droppedRequired(latestInflight.proposal.grid).join(', ')}
+                  {uiI18n.t('recomposePanel.askTheComposerAgainOrEditThe')}
                 </p>
               )}
             </div>
@@ -441,7 +450,7 @@ export function RecomposePanel({
                     data-testid="recompose-apply-manual"
                   >
                     {applying && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                    Apply changes &amp; relaunch
+                    {t('recomposePanel.applyChangesRelaunch')}
                   </Button>
                   <Button
                     type="button"
@@ -453,13 +462,15 @@ export function RecomposePanel({
                     }}
                     disabled={applying}
                   >
-                    Discard
+                    {t('recomposePanel.discard')}
                   </Button>
                 </div>
               )}
             </>
           ) : (
-            <p className="text-xs text-muted-foreground">Loading the workflow grid…</p>
+            <p className="text-xs text-muted-foreground">
+              {t('recomposePanel.loadingTheWorkflowGrid')}
+            </p>
           )}
         </div>
       </DialogContent>

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AlertTriangle, ChevronRight } from 'lucide-react';
@@ -13,12 +15,21 @@ interface Props {
 }
 
 const INAPPLICABLE_REASON: Record<RuleInapplicable['reason'], string> = {
-  stage_layer: 'stage-layer rules are not applied yet',
-  layer_unset: 'its block has no layer',
-  phase_unset: 'a phase rule without a phase',
-  layer_unsupported: 'its block has a layer outside the chain',
+  get stage_layer() {
+    return uiI18n.t('workflowInsights.stageLayerRulesAreNotAppliedYet');
+  },
+  get layer_unset() {
+    return uiI18n.t('workflowInsights.itsBlockHasNoLayer');
+  },
+  get phase_unset() {
+    return uiI18n.t('workflowInsights.aPhaseRuleWithoutAPhase');
+  },
+  get layer_unsupported() {
+    return uiI18n.t('workflowInsights.itsBlockHasALayerOutsideThe');
+  },
 };
 export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) {
+  const { t } = useTranslation();
   const rollup = compiled?.autonomy.rollup;
   const graph = compiled?.graph;
   const [showTerminal, setShowTerminal] = useState(false);
@@ -44,7 +55,7 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
     <>
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Autonomy profile</CardTitle>
+          <CardTitle className="text-sm">{t('workflowInsights.autonomyProfile')}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           {rollup && rollup.total > 0 ? (
@@ -53,25 +64,25 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
                 <span
                   className={cn('h-2.5 w-2.5 rounded-full', AUTONOMY_STYLES['self-halting'].dot)}
                 />
-                {rollup.selfHalting} self-halting
+                {rollup.selfHalting} {t('stageEditor.selfHalting')}
               </span>
               <span className="flex items-center gap-1.5">
                 <span className={cn('h-2.5 w-2.5 rounded-full', AUTONOMY_STYLES['mixed'].dot)} />
-                {rollup.mixed} mixed
+                {rollup.mixed} {t('workflowInsights.mixed')}
               </span>
               <span className="flex items-center gap-1.5">
                 <span
                   className={cn('h-2.5 w-2.5 rounded-full', AUTONOMY_STYLES['human-gated'].dot)}
                 />
-                {rollup.humanGated} human-gated
+                {rollup.humanGated} {t('stageEditor.humanGated')}
               </span>
               <span className="text-muted-foreground ml-auto">
-                {rollup.selfHalting}/{rollup.total} can run without a human
+                {rollup.selfHalting}/{rollup.total} {t('workflowInsights.canRunWithoutAHuman')}
               </span>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
-              Place stages to see the autonomy profile.
+              {t('workflowInsights.placeStagesToSeeTheAutonomyProfile')}
             </p>
           )}
         </CardContent>
@@ -80,19 +91,19 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
       {graph && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">Validation</CardTitle>
+            <CardTitle className="text-sm">{t('workflowInsights.validation')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
             {isClean && terminalOutputs.length === 0 ? (
               <p className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
-                <CheckIcon /> No cycles, no orphan artifacts.
+                <CheckIcon /> {t('workflowInsights.noCyclesNoOrphanArtifacts')}
               </p>
             ) : (
               <ul className="space-y-1">
                 {!graph.acyclic && (
                   <li className="flex items-center gap-2 text-rose-600">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    Cycle: {graph.cycles.join(' → ')}
+                    {t('workflowInsights.cycle')} {graph.cycles.join(' → ')}
                   </li>
                 )}
                 {graph.danglingConsumes.map((d) => (
@@ -101,8 +112,8 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
                     className="flex items-center gap-2 text-rose-600"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    <strong>{d.stageId}</strong> consumes <strong>{d.artifact}</strong> — no
-                    producer.
+                    <strong>{d.stageId}</strong> {t('workflowInsights.consumes')}{' '}
+                    <strong>{d.artifact}</strong> {t('workflowInsights.noProducer')}
                   </li>
                 ))}
                 {unresolvedRules.map((ruleId, index) => (
@@ -113,14 +124,13 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
                     <AlertTriangle className="h-3.5 w-3.5" />
                     {notInReleaseRuleIds.includes(ruleId) ? (
                       <>
-                        Rule ref <strong>{ruleId}</strong> is not in the release new intents run, so
-                        runs skip it. Copy the rule into your library or remove the ref in the Rules
-                        tab.
+                        {t('workflowInsights.ruleRef')} <strong>{ruleId}</strong>{' '}
+                        {t('workflowInsights.isNotInTheReleaseNewIntents')}
                       </>
                     ) : (
                       <>
-                        Rule ref <strong>{ruleId}</strong> matches no rule block, so runs skip it.
-                        Remove it in the Rules tab.
+                        {t('workflowInsights.ruleRef')} <strong>{ruleId}</strong>{' '}
+                        {t('workflowInsights.matchesNoRuleBlockSoRunsSkip')}
                       </>
                     )}
                   </li>
@@ -131,9 +141,10 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
                     className="flex items-center gap-2 text-warning-fg"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    Rule <strong>{entry.ruleId}</strong> resolves but runs skip it (
-                    {INAPPLICABLE_REASON[entry.reason]}). Fix the rule block or remove the ref in
-                    the Rules tab.
+                    {t('workflowInsights.rule')} <strong>{entry.ruleId}</strong>{' '}
+                    {t('workflowInsights.resolvesButRunsSkipIt')}
+                    {INAPPLICABLE_REASON[entry.reason]}
+                    {t('workflowInsights.fixTheRuleBlockOrRemoveThe')}
                   </li>
                 ))}
                 {unknownArtifacts.map((u) => (
@@ -142,35 +153,36 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
                     className="flex items-center gap-2 text-rose-600"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    <strong>{u.stageId}</strong> {u.role} <strong>{u.artifact}</strong> — not in the
-                    artifact registry (typo?).
+                    <strong>{u.stageId}</strong> {u.role} <strong>{u.artifact}</strong>{' '}
+                    {t('workflowInsights.notInTheArtifactRegistryTypo')}
                   </li>
                 ))}
 
                 {unwiredProduces.map((o) => (
                   <li key={o.artifact} className="flex items-center gap-2 text-amber-600">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    <strong>{o.artifact}</strong> produced but never consumed.
+                    <strong>{o.artifact}</strong> {t('workflowInsights.producedButNeverConsumed')}
                   </li>
                 ))}
 
                 {isClean && (
                   <li className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
-                    <CheckIcon /> No cycles, no dangling consumes, no unwired producers.
+                    <CheckIcon /> {t('workflowInsights.noCyclesNoDanglingConsumesNoUnwired')}
                   </li>
                 )}
               </ul>
             )}
 
             {unplacedRules.length > 0 && (
-              <ul className="space-y-1 pt-1" aria-label="Rule notes">
+              <ul className="space-y-1 pt-1" aria-label={t('workflowInsights.ruleNotes')}>
                 {unplacedRules.map((entry) => (
                   <li
                     key={`rule-unplaced-${entry.layer}-${entry.ruleId}`}
                     className="text-xs text-muted-foreground"
                   >
-                    Phase rule <strong>{entry.ruleId}</strong> applies to the {entry.phase} phase,
-                    where no stage is placed yet, so no run of this workflow loads it.
+                    {t('workflowInsights.phaseRule')} <strong>{entry.ruleId}</strong>{' '}
+                    {t('workflowInsights.appliesToThe')} {entry.phase}{' '}
+                    {t('workflowInsights.phaseWhereNoStageIsPlacedYet')}
                   </li>
                 ))}
               </ul>
@@ -186,9 +198,9 @@ export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) 
                   <ChevronRight
                     className={cn('h-3 w-3 transition-transform', showTerminal && 'rotate-90')}
                   />
-                  {terminalOutputs.length} terminal output
-                  {terminalOutputs.length === 1 ? '' : 's'} (end-of-flow artifacts, not consumed by
-                  design)
+                  {terminalOutputs.length}{' '}
+                  {uiI18n.t('quantities.terminalOutputLabel', { count: terminalOutputs.length })}{' '}
+                  {t('workflowInsights.endOfFlowArtifactsNotConsumedBy')}
                 </button>
                 {showTerminal && (
                   <ul className="mt-1 ml-4 flex flex-wrap gap-x-3 gap-y-0.5">

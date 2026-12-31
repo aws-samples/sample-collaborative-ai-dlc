@@ -1,10 +1,8 @@
+import { useTranslation } from 'react-i18next';
 import { FileQuestion } from 'lucide-react';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-
-export const INTENT_NOT_FOUND_TITLE = 'This intent no longer exists';
-export const INTENT_NOT_FOUND_DESCRIPTION = 'It may have been deleted, or the link is out of date.';
 
 /**
  * The one state every intent page (Overview, Work, Graph, Audit, Compose)
@@ -20,16 +18,17 @@ export function IntentNotFoundState({
   headingLevel?: 1 | 2 | 3;
   className?: string;
 }) {
+  const { t } = useTranslation();
   return (
     <EmptyState
       icon={FileQuestion}
       headingLevel={headingLevel}
       className={className ?? 'mx-auto mt-8 w-full max-w-lg'}
-      title={INTENT_NOT_FOUND_TITLE}
-      description={INTENT_NOT_FOUND_DESCRIPTION}
+      title={t('intentNotFoundState.thisIntentNoLongerExists')}
+      description={t('intentNotFoundState.itMayHaveBeenDeletedOrThe')}
       action={
         <Button asChild variant="outline" size="sm">
-          <Link to={spacePath}>Back to space</Link>
+          <Link to={spacePath}>{t('intentNotFoundState.backToSpace')}</Link>
         </Button>
       }
     />

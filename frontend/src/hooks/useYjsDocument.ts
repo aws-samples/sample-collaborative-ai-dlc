@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import * as Y from 'yjs';
@@ -425,7 +426,9 @@ export function useYjsDocument(
         }
         if (pendingFlushRef.current) {
           clearTimeout(pendingFlushRef.current.timer);
-          pendingFlushRef.current.reject(new Error('Collaboration disconnected before saving'));
+          pendingFlushRef.current.reject(
+            new Error(uiI18n.t('useYjsDocument.collaborationDisconnectedBeforeSaving')),
+          );
           pendingFlushRef.current = null;
         }
         if (tokenRefreshRef.current) {
@@ -647,7 +650,9 @@ export function useYjsDocument(
         cancelled = true;
         if (pendingFlushRef.current) {
           clearTimeout(pendingFlushRef.current.timer);
-          pendingFlushRef.current.reject(new Error('Collaboration closed before saving'));
+          pendingFlushRef.current.reject(
+            new Error(uiI18n.t('useYjsDocument.collaborationClosedBeforeSaving')),
+          );
           pendingFlushRef.current = null;
         }
         retiringSocket?.close();
@@ -702,17 +707,17 @@ export function useYjsDocument(
 
   const flushDocument = useCallback((): Promise<void> => {
     if (readOnlyRef.current && stageDocument)
-      return Promise.reject(new Error('This stage document is read-only.'));
+      return Promise.reject(new Error(uiI18n.t('useYjsDocument.thisStageDocumentIsReadOnly')));
     if (readOnlyRef.current) return Promise.resolve();
     const expectedDoc = doc;
     const operation = flushQueueRef.current
       .catch(() => {})
       .then(() => {
         if (currentDocRef.current !== expectedDoc && !lifetime.closing)
-          throw new Error('Collaboration document changed');
+          throw new Error(uiI18n.t('useYjsDocument.collaborationDocumentChanged'));
         const ws = wsRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN || readySocketRef.current !== ws) {
-          throw new Error('Collaboration has not synchronized');
+          throw new Error(uiI18n.t('useYjsDocument.collaborationHasNotSynchronized'));
         }
         // Capability is delivered before initial sync. An interrupted handshake
         // must not accidentally downgrade a cluster save to legacy REST-only.
@@ -721,7 +726,7 @@ export function useYjsDocument(
           const id = ++flushSequenceRef.current;
           const timer = setTimeout(() => {
             if (pendingFlushRef.current?.id === id) pendingFlushRef.current = null;
-            reject(new Error('Collaboration checkpoint timed out'));
+            reject(new Error(uiI18n.t('useYjsDocument.collaborationCheckpointTimedOut')));
           }, 20_000);
           pendingFlushRef.current = { id, resolve, reject, timer };
           const encoder = encoding.createEncoder();

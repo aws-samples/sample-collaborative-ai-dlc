@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useNavigate, useLocation, useParams } from 'react-router';
 import { useEffect, useState, useCallback } from 'react';
 import {
@@ -30,9 +32,30 @@ interface PhaseMetrics {
 }
 
 const PHASES = [
-  { id: 'INCEPTION', label: 'Inception', icon: Lightbulb, urlSuffix: '' },
-  { id: 'CONSTRUCTION', label: 'Construction', icon: Hammer, urlSuffix: '/construction' },
-  { id: 'REVIEW', label: 'Review', icon: Search, urlSuffix: '/review' },
+  {
+    id: 'INCEPTION',
+    get label() {
+      return uiI18n.t('navigation.inception');
+    },
+    icon: Lightbulb,
+    urlSuffix: '',
+  },
+  {
+    id: 'CONSTRUCTION',
+    get label() {
+      return uiI18n.t('navigation.construction');
+    },
+    icon: Hammer,
+    urlSuffix: '/construction',
+  },
+  {
+    id: 'REVIEW',
+    get label() {
+      return uiI18n.t('navigation.review');
+    },
+    icon: Search,
+    urlSuffix: '/review',
+  },
 ] as const;
 
 const PHASE_ORDER: Record<string, number> = {
@@ -52,18 +75,28 @@ function getPhaseMetricHint(phaseId: string, metrics: PhaseMetrics): string {
   switch (phaseId) {
     case 'INCEPTION': {
       const parts: string[] = [];
-      if (metrics.requirements > 0) parts.push(`${metrics.requirements} reqs`);
-      if (metrics.userStories > 0) parts.push(`${metrics.userStories} stories`);
+      if (metrics.requirements > 0)
+        parts.push(
+          uiI18n.t('sprintPipelineBar.requirementsReqs', { requirements: metrics.requirements }),
+        );
+      if (metrics.userStories > 0)
+        parts.push(
+          uiI18n.t('sprintPipelineBar.userstoriesStories', { userStories: metrics.userStories }),
+        );
       return parts.join(' · ');
     }
     case 'CONSTRUCTION': {
       const parts: string[] = [];
-      if (metrics.tasks.total > 0) parts.push(`${metrics.tasks.total} tasks`);
-      if (metrics.codeFiles > 0) parts.push(`${metrics.codeFiles} files`);
+      if (metrics.tasks.total > 0)
+        parts.push(uiI18n.t('sprintPipelineBar.totalTasks', { total: metrics.tasks.total }));
+      if (metrics.codeFiles > 0)
+        parts.push(uiI18n.t('sprintPipelineBar.codefilesFiles', { codeFiles: metrics.codeFiles }));
       return parts.join(' · ');
     }
     case 'REVIEW':
-      return metrics.codeFiles > 0 ? `${metrics.codeFiles} files` : '';
+      return metrics.codeFiles > 0
+        ? uiI18n.t('sprintPipelineBar.codefilesFiles', { codeFiles: metrics.codeFiles })
+        : '';
     default:
       return '';
   }
@@ -92,6 +125,7 @@ function getPhaseProgress(phaseId: string, metrics: PhaseMetrics, isDone: boolea
 }
 
 export function SprintPipelineBar() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const { projectId, sprintId } = useParams<{ projectId: string; sprintId: string }>();
@@ -120,8 +154,8 @@ export function SprintPipelineBar() {
         userStories: stories.length,
         tasks: {
           total: tasksList.length,
-          done: tasksList.filter((t: { status: string }) => t.status === 'done').length,
-          inProgress: tasksList.filter((t: { status: string }) => t.status === 'in_progress')
+          done: tasksList.filter((task: { status: string }) => task.status === 'done').length,
+          inProgress: tasksList.filter((task: { status: string }) => task.status === 'in_progress')
             .length,
         },
         codeFiles: files.length,
@@ -178,7 +212,7 @@ export function SprintPipelineBar() {
         onClick={() => navigate(`/space/${projectId}`)}
       >
         <ArrowLeft className="h-3 w-3" />
-        <span className="hidden sm:inline">Back</span>
+        <span className="hidden sm:inline">{t('common.back')}</span>
       </Button>
 
       <div className="h-5 w-px bg-border shrink-0 mx-1" />
@@ -200,7 +234,11 @@ export function SprintPipelineBar() {
               )}
               <button
                 disabled={isFuture}
-                aria-label={isFuture ? `${phase.label} (not started yet)` : `Go to ${phase.label}`}
+                aria-label={
+                  isFuture
+                    ? uiI18n.t('sprintPipelineBar.labelNotStartedYet', { label: phase.label })
+                    : t('sprintPipelineBar.goToLabel', { label: phase.label })
+                }
                 onClick={() => navigate(`/space/${projectId}/sprint/${sprintId}${phase.urlSuffix}`)}
                 className={cn(
                   'flex flex-col gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap',
@@ -249,13 +287,13 @@ export function SprintPipelineBar() {
               variant={currentPhase === 'GRAPH' ? 'secondary' : 'ghost'}
               size="sm"
               className="h-7 w-7 p-0"
-              aria-label="Graph View"
+              aria-label={t('sprintPipelineBar.graphView')}
               onClick={() => navigate(`/space/${projectId}/sprint/${sprintId}/graph`)}
             >
               <Network className="h-3.5 w-3.5" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Graph View</TooltipContent>
+          <TooltipContent>{t('sprintPipelineBar.graphView')}</TooltipContent>
         </Tooltip>
 
         {sprint?.prUrl && (
@@ -265,13 +303,13 @@ export function SprintPipelineBar() {
                 variant="ghost"
                 size="sm"
                 className="h-7 w-7 p-0"
-                aria-label="Open review"
+                aria-label={t('sprintPipelineBar.openReview')}
                 onClick={() => navigate(`/space/${projectId}/sprint/${sprintId}/review`)}
               >
                 <ExternalLink className="h-3.5 w-3.5" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Open review</TooltipContent>
+            <TooltipContent>{t('sprintPipelineBar.openReview')}</TooltipContent>
           </Tooltip>
         )}
       </div>

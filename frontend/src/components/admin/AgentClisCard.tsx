@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Agent CLIs card — platform-wide enable/disable switch per agent CLI.
 //
 // A disabled CLI is not offered for new intents (compose page), DRAFT compose
@@ -19,6 +21,7 @@ const sameSet = (a: AgentCli[], b: AgentCli[]) =>
   a.length === b.length && a.every((cli) => b.includes(cli));
 
 export function AgentClisCard() {
+  const { t } = useTranslation();
   const [savedDisabled, setSavedDisabled] = useState<AgentCli[]>([]);
   const [disabled, setDisabled] = useState<AgentCli[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,7 +66,7 @@ export function AgentClisCard() {
       setSaveResult('saved');
     } catch (e) {
       console.error('Failed to save agent CLI availability:', e);
-      setSaveError(e instanceof Error ? e.message : 'Failed to save agent CLIs');
+      setSaveError(e instanceof Error ? e.message : t('agentClisCard.failedToSaveAgentCLIs'));
       setSaveResult('error');
     } finally {
       setSaving(false);
@@ -74,8 +77,8 @@ export function AgentClisCard() {
   return (
     <SettingsCard
       icon={<Terminal />}
-      title="Agent CLIs"
-      description="Choose which agent CLIs users can select for new intents across the platform."
+      title={t('agentClisCard.agentCLIs')}
+      description={t('agentClisCard.chooseWhichAgentCLIsUsersCanSelect')}
     >
       {loading ? (
         <Skeleton className="h-9 w-full" />
@@ -94,7 +97,7 @@ export function AgentClisCard() {
                     </label>
                     <p className="text-[11px] text-muted-foreground">
                       {AGENT_CLI_METADATA[cli].description}
-                      {isLastEnabled ? ' — at least one CLI must stay enabled.' : ''}
+                      {isLastEnabled ? uiI18n.t('agentClisCard.atLeastOneCLIMustStayEnabled') : ''}
                     </p>
                   </div>
                   <Switch
@@ -108,19 +111,18 @@ export function AgentClisCard() {
             })}
           </div>
           <p className="text-[11px] text-muted-foreground">
-            Disabled CLIs can&apos;t be selected when starting or composing an intent, or as a
-            space&apos;s recommended CLI. Intents that already started keep their CLI.
+            {t('agentClisCard.disabledCLIsCanTBeSelectedWhen')}
           </p>
           {loadFailed && (
             <p role="alert" className="text-[11px] text-destructive">
-              Couldn&apos;t load the current CLI settings. Reload the page before saving.
+              {t('agentClisCard.couldnTLoadTheCurrentCLISettings')}
             </p>
           )}
           <SaveStatusButton
             onClick={save}
             disabled={loadFailed || sameSet(disabled, savedDisabled)}
             saving={saving}
-            label="Save Agent CLIs"
+            label={t('agentClisCard.saveAgentCLIs')}
             result={saveResult}
             errorMessage={saveError}
           />

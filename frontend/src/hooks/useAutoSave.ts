@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useMemo } from 'react';
 
@@ -78,7 +79,7 @@ class SaveQueue<T> {
           continue;
         }
         const data = this.getData();
-        if (data === null) throw new Error('Save data is not ready');
+        if (data === null) throw new Error(uiI18n.t('useAutoSave.saveDataIsNotReady'));
         const revision = this.revision;
         const snapshot = JSON.stringify(data);
         const save = this.onSave;

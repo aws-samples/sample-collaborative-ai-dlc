@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback } from 'react';
 import { useSprint } from '@/contexts/SprintContext';
 import { useAgentStatus } from '@/hooks/useAgentStatus';
@@ -23,6 +25,7 @@ import { DiscussButton } from '@/components/discussion';
 // page keeps all display functionality (artifacts, Q&A history, description)
 // but no write affordances (no agent starts, edits, deletes, or answers).
 export default function InceptionPage() {
+  const { t } = useTranslation();
   const {
     sprint,
     requirements,
@@ -77,17 +80,16 @@ export default function InceptionPage() {
         <div className="space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h1 className="text-xl font-bold">{sprint?.name || 'Loading...'}</h1>
+              <h1 className="text-xl font-bold">{sprint?.name || t('timelinePanel.loading')}</h1>
               <p className="text-sm text-muted-foreground">
-                Inception Phase -- Define what you want to build
+                {t('inceptionPage.inceptionPhaseDefineWhatYouWantTo')}
               </p>
             </div>
             {badgeStatus && <AgentStatusBadge status={badgeStatus} agentType="inception" />}
           </div>
 
           <div className="rounded-lg border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-            This v1 space is read-only — agents can no longer be started and content can no longer
-            be edited.
+            {t('agentPage.thisV1SpaceIsReadOnlyAgents')}
           </div>
 
           {/* Pending questions (static — answers can no longer be submitted) */}
@@ -101,9 +103,9 @@ export default function InceptionPage() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <MessageCircleQuestion className="h-4 w-4 text-agent-waiting" />
-                    <CardTitle className="text-sm">Agent Question</CardTitle>
+                    <CardTitle className="text-sm">{t('agentPage.agentQuestion')}</CardTitle>
                     <Badge variant="outline" className="text-[10px]">
-                      Unanswered
+                      {t('agentPage.unanswered')}
                     </Badge>
                   </div>
                   <DiscussButton
@@ -115,8 +117,8 @@ export default function InceptionPage() {
               </CardHeader>
               <CardContent className="space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Asked by the {pq.agent} agent. The run has ended and answers can no longer be
-                  submitted.
+                  {t('agentPage.askedByThe')} {pq.agent}{' '}
+                  {t('agentPage.agentTheRunHasEndedAndAnswers')}
                 </p>
                 {pq.questions.map((sq, i) => (
                   <div key={i} className="border-l-2 border-primary/30 pl-3">
@@ -147,15 +149,18 @@ export default function InceptionPage() {
           <Card>
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
-                <CardTitle className="text-sm">Space Description</CardTitle>
-                <DiscussButton entityType="inception" entityTitle="Space Description" />
+                <CardTitle className="text-sm">{t('inceptionPage.spaceDescription')}</CardTitle>
+                <DiscussButton
+                  entityType="inception"
+                  entityTitle={t('inceptionPage.spaceDescription')}
+                />
               </div>
             </CardHeader>
             <CardContent>
               {sprint?.description ? (
                 <p className="text-sm whitespace-pre-wrap">{sprint.description}</p>
               ) : (
-                <p className="text-sm text-muted-foreground">No description.</p>
+                <p className="text-sm text-muted-foreground">{t('inceptionPage.noDescription')}</p>
               )}
             </CardContent>
           </Card>
@@ -171,7 +176,9 @@ export default function InceptionPage() {
                 <AccordionTrigger className="py-3 hover:no-underline">
                   <div className="flex items-center gap-2">
                     <FileText className="h-4 w-4 text-orange-500" />
-                    <span className="text-sm font-medium">Requirements</span>
+                    <span className="text-sm font-medium">
+                      {t('stageReviewPanel.requirements')}
+                    </span>
                     <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
                       {requirements.length}
                     </Badge>
@@ -186,16 +193,16 @@ export default function InceptionPage() {
                         type="requirement"
                         title={req.title}
                         fields={[
-                          { key: 'title', label: 'Title', value: req.title },
+                          { key: 'title', label: t('common.title'), value: req.title },
                           {
                             key: 'description',
-                            label: 'Description',
+                            label: t('common.description'),
                             value: req.description,
                             multiline: true,
                           },
                           {
                             key: 'acceptanceCriteria',
-                            label: 'Acceptance Criteria',
+                            label: t('graphNodePanel.acceptanceCriteria'),
                             value: req.acceptanceCriteria,
                             multiline: true,
                           },
@@ -205,7 +212,9 @@ export default function InceptionPage() {
                       />
                     ))}
                     {requirements.length === 0 && (
-                      <p className="text-xs text-muted-foreground py-2">No requirements yet.</p>
+                      <p className="text-xs text-muted-foreground py-2">
+                        {t('inceptionPage.noRequirementsYet')}
+                      </p>
                     )}
                   </div>
                 </AccordionContent>
@@ -215,7 +224,7 @@ export default function InceptionPage() {
                 <AccordionTrigger className="py-3 hover:no-underline">
                   <div className="flex items-center gap-2">
                     <BookOpen className="h-4 w-4 text-green-500" />
-                    <span className="text-sm font-medium">User Stories</span>
+                    <span className="text-sm font-medium">{t('phaseConfig.userStories')}</span>
                     <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
                       {userStories.length}
                     </Badge>
@@ -230,21 +239,33 @@ export default function InceptionPage() {
                         type="user-story"
                         title={story.title}
                         fields={[
-                          { key: 'title', label: 'Title', value: story.title },
+                          { key: 'title', label: t('common.title'), value: story.title },
                           {
                             key: 'description',
-                            label: 'Description',
+                            label: t('common.description'),
                             value: story.description,
                             multiline: true,
                           },
                         ]}
-                        badges={story.storyPoints ? [{ label: `${story.storyPoints} pts` }] : []}
+                        badges={
+                          story.storyPoints
+                            ? [
+                                {
+                                  label: uiI18n.t('inceptionPage.storyPoints', {
+                                    points: story.storyPoints,
+                                  }),
+                                },
+                              ]
+                            : []
+                        }
                         graphNeighbors={getNeighbors(story.id)}
                         readOnly
                       />
                     ))}
                     {userStories.length === 0 && (
-                      <p className="text-xs text-muted-foreground py-2">No user stories yet.</p>
+                      <p className="text-xs text-muted-foreground py-2">
+                        {t('inceptionPage.noUserStoriesYet')}
+                      </p>
                     )}
                   </div>
                 </AccordionContent>
@@ -254,7 +275,7 @@ export default function InceptionPage() {
                 <AccordionTrigger className="py-3 hover:no-underline">
                   <div className="flex items-center gap-2">
                     <ListChecks className="h-4 w-4 text-amber-500" />
-                    <span className="text-sm font-medium">Tasks</span>
+                    <span className="text-sm font-medium">{t('constructionPage.tasks')}</span>
                     <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
                       {tasks.length}
                     </Badge>
@@ -272,12 +293,12 @@ export default function InceptionPage() {
                         fields={[
                           {
                             key: 'title',
-                            label: 'Title',
+                            label: t('common.title'),
                             value: task.title,
                           },
                           {
                             key: 'description',
-                            label: 'Description',
+                            label: t('common.description'),
                             value: task.description,
                             multiline: true,
                           },
@@ -287,7 +308,9 @@ export default function InceptionPage() {
                       />
                     ))}
                     {tasks.length === 0 && (
-                      <p className="text-xs text-muted-foreground py-2">No tasks yet.</p>
+                      <p className="text-xs text-muted-foreground py-2">
+                        {t('inceptionPage.noTasksYet')}
+                      </p>
                     )}
                   </div>
                 </AccordionContent>
@@ -298,7 +321,9 @@ export default function InceptionPage() {
                   <AccordionTrigger className="py-3 hover:no-underline">
                     <div className="flex items-center gap-2">
                       <Info className="h-4 w-4 text-blue-500" />
-                      <span className="text-sm font-medium">General Information</span>
+                      <span className="text-sm font-medium">
+                        {t('inceptionPage.generalInformation')}
+                      </span>
                       <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
                         {generalInfo.length}
                       </Badge>
@@ -336,7 +361,7 @@ export default function InceptionPage() {
               <CardHeader className="pb-2">
                 <div className="flex items-center gap-2">
                   <MessageCircleQuestion className="h-4 w-4 text-muted-foreground" />
-                  <CardTitle className="text-sm">Q&A History</CardTitle>
+                  <CardTitle className="text-sm">{t('inceptionPage.qAHistory')}</CardTitle>
                   <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
                     {answeredQuestions.length}
                   </Badge>
@@ -347,7 +372,9 @@ export default function InceptionPage() {
                   {answeredQuestions.map((q) => (
                     <div key={q.id} id={questionAnchorId(q.id)} className="border rounded-lg p-3">
                       <div className="flex items-center justify-between mb-1">
-                        <p className="text-xs font-medium">Agent: {q.agent}</p>
+                        <p className="text-xs font-medium">
+                          {t('inceptionPage.agent')} {q.agent}
+                        </p>
                         <DiscussButton
                           entityType="question"
                           entityId={q.id}
@@ -379,8 +406,12 @@ export default function InceptionPage() {
                       ))}
                       {(q.answeredByName || q.answeredAt) && (
                         <p className="text-[10px] text-muted-foreground border-t pt-2 mt-2">
-                          Answered
-                          {q.answeredByName ? ` by ${q.answeredByName}` : ''}
+                          {t('status.answered')}
+                          {q.answeredByName
+                            ? uiI18n.t('inceptionPage.byAnsweredByName', {
+                                answeredByName: q.answeredByName,
+                              })
+                            : ''}
                           {q.answeredAt ? ` · ${new Date(q.answeredAt).toLocaleString()}` : ''}
                         </p>
                       )}

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Write-only secret input with a "Set / Not set" status chip and an optional
 // Clear action. The backend never returns secret values to the browser, so the
 // field is always empty; typing a value rotates the secret, Clear removes it.
@@ -38,11 +40,11 @@ export function SecretField({
   id,
   label,
   isSet,
-  notSetLabel = 'Not set',
+  notSetLabel = uiI18n.t('keys.unset'),
   value,
   onChange,
   emptyPlaceholder,
-  rotatePlaceholder = 'Enter new value to rotate, or leave blank',
+  rotatePlaceholder = uiI18n.t('secretField.enterNewValueToRotateOrLeave'),
   helpText,
   warningText,
   onClear,
@@ -50,6 +52,7 @@ export function SecretField({
   disabled = false,
   autoFocus = false,
 }: Props) {
+  const { t } = useTranslation();
   useUnsavedChangesGuard(value.length > 0, { guardSearchParams: GUARDED_PARAMS });
   const warningId = `${id}-warning`;
   return (
@@ -57,7 +60,7 @@ export function SecretField({
       <div className="flex items-center justify-between gap-2">
         <label htmlFor={id} className="text-xs font-medium text-foreground flex items-center gap-2">
           {label}
-          <ConfigStatusBadge ok={isSet} okLabel="Set" notOkLabel={notSetLabel} />
+          <ConfigStatusBadge ok={isSet} okLabel={t('keys.set')} notOkLabel={notSetLabel} />
         </label>
         {isSet && onClear && (
           <button
@@ -71,7 +74,7 @@ export function SecretField({
             ) : (
               <XCircle className="h-3 w-3" aria-hidden="true" />
             )}
-            Clear
+            {t('keys.clear')}
           </button>
         )}
       </div>

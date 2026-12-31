@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Failure code → one plain sentence. Codes come from the orchestrator's
 // `fail(reason, …)` calls (lambda/v2-orchestrator/index.js, section.js) and
 // from stage outcomes (lambda/agentcore/commands/run-stage.js), surfaced as
@@ -5,57 +6,142 @@
 // ("stage_failed: <stageId>: <reason>: <detail>"). The raw text stays available
 // as `technical` for a "Technical details" disclosure.
 
-export const GENERIC_FAILURE_SENTENCE = 'The run stopped because of an internal error.';
+export const genericFailureSentence = () =>
+  uiI18n.t('failureReasons.theRunStoppedBecauseOfAnInternal');
+export const GENERIC_FAILURE_SENTENCE = genericFailureSentence();
 
 export const FAILURE_SENTENCES: Record<string, string> = {
   // Stage outcomes (agent runtime)
-  not_implemented: 'This stage uses a mode this platform version does not support yet.',
-  cli_error: 'The agent could not be started for this stage.',
-  cli_nonzero_exit: 'The agent exited with an error before finishing the stage.',
-  no_cli: 'The agent tool selected for this run is not installed in the runtime.',
-  credential_invalid: 'The agent credential was rejected; it needs to be rotated in settings.',
-  credential_unavailable: 'No usable agent credential was available for this run.',
-  credential_quota_exhausted: 'The agent credential ran out of quota.',
-  mcp_secret_error: 'A tool server secret is missing or misconfigured.',
-  methodology_body_unavailable:
-    'The stage instructions could not be loaded from the AI-DLC release.',
-  conductor_unavailable: 'The stage coordinator instructions could not be loaded.',
-  lead_persona_unavailable: 'The lead agent persona for this stage could not be loaded.',
-  reviewer_not_found: 'The reviewer configured for this stage does not exist in the release.',
-  sensor_blocked: 'A required automated check failed and held the stage.',
-  workspace_restore_failed: 'The workspace could not be restored to continue the stage.',
-  loopback_archive_failed: 'Earlier work could not be archived before going back a stage.',
-  gate_not_found: 'The answer this stage was waiting for could not be found.',
-  gate_not_answered: 'The stage resumed before its question was answered.',
-  engine_crashed: 'The agent runtime stopped unexpectedly.',
-  stage_attempt_conflict: 'Another attempt of this stage took over.',
+  get not_implemented() {
+    return uiI18n.t('failureReasons.thisStageUsesAModeThisPlatform');
+  },
+  get cli_error() {
+    return uiI18n.t('failureReasons.theAgentCouldNotBeStartedFor');
+  },
+  get cli_nonzero_exit() {
+    return uiI18n.t('failureReasons.theAgentExitedWithAnErrorBefore');
+  },
+  get no_cli() {
+    return uiI18n.t('failureReasons.theAgentToolSelectedForThisRun');
+  },
+  get credential_invalid() {
+    return uiI18n.t('failureReasons.theAgentCredentialWasRejectedItNeeds');
+  },
+  get credential_unavailable() {
+    return uiI18n.t('failureReasons.noUsableAgentCredentialWasAvailableFor');
+  },
+  get credential_quota_exhausted() {
+    return uiI18n.t('failureReasons.theAgentCredentialRanOutOfQuota');
+  },
+  get mcp_secret_error() {
+    return uiI18n.t('failureReasons.aToolServerSecretIsMissingOr');
+  },
+  get methodology_body_unavailable() {
+    return uiI18n.t('failureReasons.theStageInstructionsCouldNotBeLoaded');
+  },
+  get conductor_unavailable() {
+    return uiI18n.t('failureReasons.theStageCoordinatorInstructionsCouldNotBe');
+  },
+  get lead_persona_unavailable() {
+    return uiI18n.t('failureReasons.theLeadAgentPersonaForThisStage');
+  },
+  get reviewer_not_found() {
+    return uiI18n.t('failureReasons.theReviewerConfiguredForThisStageDoes');
+  },
+  get sensor_blocked() {
+    return uiI18n.t('failureReasons.aRequiredAutomatedCheckFailedAndHeld');
+  },
+  get workspace_restore_failed() {
+    return uiI18n.t('failureReasons.theWorkspaceCouldNotBeRestoredTo');
+  },
+  get loopback_archive_failed() {
+    return uiI18n.t('failureReasons.earlierWorkCouldNotBeArchivedBefore');
+  },
+  get gate_not_found() {
+    return uiI18n.t('failureReasons.theAnswerThisStageWasWaitingFor');
+  },
+  get gate_not_answered() {
+    return uiI18n.t('failureReasons.theStageResumedBeforeItsQuestionWas');
+  },
+  get engine_crashed() {
+    return uiI18n.t('failureReasons.theAgentRuntimeStoppedUnexpectedly');
+  },
+  get stage_attempt_conflict() {
+    return uiI18n.t('failureReasons.anotherAttemptOfThisStageTookOver');
+  },
   // Orchestrator run-level reasons
-  stage_failed: 'A stage reported an error and the run stopped.',
-  init_ws_failed:
-    'The workspace could not be prepared, for example the repository checkout failed.',
-  init_ws_callback_failed: 'Workspace setup did not report back in time.',
-  init_ws_bad_callback_result: 'Workspace setup reported a result the platform could not read.',
-  stage_callback_failed: 'The stage did not report back in time.',
-  stage_bad_callback_result: 'The stage reported a result the platform could not read.',
-  dispatch_failed: 'The stage could not be sent to the agent runtime.',
-  checkpoint_failed: 'The work could not be saved at the end of the stage.',
-  plan_invalid: 'The workflow plan for this intent is not valid.',
-  rewind_stage_not_found: 'The stage chosen to restart from is not in this workflow.',
-  rewind_upstream_incomplete:
-    'The run cannot restart there because earlier stages are not complete.',
-  parked_without_gate: 'The run paused without a question to answer.',
-  durable_deadline_expired: 'The run reached its maximum lifetime while waiting for an answer.',
-  gate_callback_conflict: 'The question was already linked to a different stage attempt.',
-  units_promotion_failed: 'The units of work could not be prepared from the plan.',
-  loopback_reset_failed: 'Going back to an earlier stage could not reset the later stages.',
-  invalid_walking_skeleton: 'The plan names a walking skeleton that is not a valid unit.',
-  unit_plan_missing: 'A parallel section started without a units-of-work plan.',
-  invalid_unit_waves: 'The units-of-work schedule is inconsistent.',
-  section_aborted: 'Someone stopped the run after some units could not finish.',
-  section_incomplete: 'Some units of work did not finish.',
-  completion_unverified: 'The platform could not confirm the run finished; the work is preserved.',
-  gateway_grant_retirement_failed: 'Temporary access granted to the run could not be revoked.',
-  orchestrator_error: GENERIC_FAILURE_SENTENCE,
+  get stage_failed() {
+    return uiI18n.t('failureReasons.aStageReportedAnErrorAndThe');
+  },
+  get init_ws_failed() {
+    return uiI18n.t('failureReasons.theWorkspaceCouldNotBePreparedFor');
+  },
+  get init_ws_callback_failed() {
+    return uiI18n.t('failureReasons.workspaceSetupDidNotReportBackIn');
+  },
+  get init_ws_bad_callback_result() {
+    return uiI18n.t('failureReasons.workspaceSetupReportedAResultThePlatform');
+  },
+  get stage_callback_failed() {
+    return uiI18n.t('failureReasons.theStageDidNotReportBackIn');
+  },
+  get stage_bad_callback_result() {
+    return uiI18n.t('failureReasons.theStageReportedAResultThePlatform');
+  },
+  get dispatch_failed() {
+    return uiI18n.t('failureReasons.theStageCouldNotBeSentTo');
+  },
+  get checkpoint_failed() {
+    return uiI18n.t('failureReasons.theWorkCouldNotBeSavedAt');
+  },
+  get plan_invalid() {
+    return uiI18n.t('failureReasons.theWorkflowPlanForThisIntentIs');
+  },
+  get rewind_stage_not_found() {
+    return uiI18n.t('failureReasons.theStageChosenToRestartFromIs');
+  },
+  get rewind_upstream_incomplete() {
+    return uiI18n.t('failureReasons.theRunCannotRestartThereBecauseEarlier');
+  },
+  get parked_without_gate() {
+    return uiI18n.t('failureReasons.theRunPausedWithoutAQuestionTo');
+  },
+  get durable_deadline_expired() {
+    return uiI18n.t('failureReasons.theRunReachedItsMaximumLifetimeWhile');
+  },
+  get gate_callback_conflict() {
+    return uiI18n.t('failureReasons.theQuestionWasAlreadyLinkedToA');
+  },
+  get units_promotion_failed() {
+    return uiI18n.t('failureReasons.theUnitsOfWorkCouldNotBe');
+  },
+  get loopback_reset_failed() {
+    return uiI18n.t('failureReasons.goingBackToAnEarlierStageCould');
+  },
+  get invalid_walking_skeleton() {
+    return uiI18n.t('failureReasons.thePlanNamesAWalkingSkeletonThat');
+  },
+  get unit_plan_missing() {
+    return uiI18n.t('failureReasons.aParallelSectionStartedWithoutAUnits');
+  },
+  get invalid_unit_waves() {
+    return uiI18n.t('failureReasons.theUnitsOfWorkScheduleIsInconsistent');
+  },
+  get section_aborted() {
+    return uiI18n.t('failureReasons.someoneStoppedTheRunAfterSomeUnits');
+  },
+  get section_incomplete() {
+    return uiI18n.t('failureReasons.someUnitsOfWorkDidNotFinish');
+  },
+  get completion_unverified() {
+    return uiI18n.t('failureReasons.thePlatformCouldNotConfirmTheRun');
+  },
+  get gateway_grant_retirement_failed() {
+    return uiI18n.t('failureReasons.temporaryAccessGrantedToTheRunCould');
+  },
+  get orchestrator_error() {
+    return genericFailureSentence();
+  },
 };
 
 // A native intent runs without stages, so its failures name none. Its reasons
@@ -68,68 +154,143 @@ export const FAILURE_SENTENCES: Record<string, string> = {
 // sentences name no file, state or command of a methodology.
 export const NATIVE_FAILURE_SENTENCES: Record<string, string> = {
   // Preparing the workspace
-  native_identifier_invalid: 'The identifiers of this intent cannot be used for a workspace.',
-  execution_unavailable: 'The agent runtime could not read the record of this run.',
-  execution_not_found: 'The agent runtime found no record of this run.',
-  native_execution_required:
-    'The agent runtime was asked to run a native intent, but this run is not one.',
-  native_repository_required:
-    'The intent has no repository to work in, or its primary repository is not one of them.',
-  native_storage_unavailable: 'The agent runtime has no workspace storage for native intents.',
-  native_workspace_invalid:
-    'The workspace of this intent on the storage is not a usable directory.',
-  native_scope_active: 'The agent runtime could not open the workspace of this intent.',
-  native_sandbox_invalid: 'The sandbox settings this intent was started with are not valid.',
-  checkout_failed:
-    'A repository could not be checked out; it may be unreachable, or the space has no working connection to it.',
-  branch_setup_failed:
-    'The intent branch could not be created in a repository; its base branch may not exist.',
-  native_checkout_missing: 'A repository checkout is missing from the workspace of this intent.',
-  native_record_failed: 'The starting point of the repositories could not be recorded.',
-  attachment_materialization_failed:
-    'The files attached to the intent could not be copied into the workspace.',
-  native_methodology_setting_invalid:
-    'The methodology setting this intent was started with is missing or not valid; check the methodology setting of the space.',
-  native_methodology_source_unreachable:
-    'The methodology could not be fetched from its repository; check the methodology setting of the space and its connection.',
-  native_methodology_source_invalid:
-    'The methodology repository answered, but what it holds at the configured version cannot be used.',
-  native_methodology_install_failed: 'The methodology could not be installed into the workspace.',
-  native_methodology_record_failed: 'The installed methodology could not be recorded for this run.',
-  native_workspace_busy: 'The workspace was still in use by another step of this run.',
-  native_prepare_already_running: 'An earlier request was already preparing the workspace.',
-  native_prepare_callback_heartbeat_failed:
-    'The agent runtime could not reach the platform while it prepared the workspace.',
-  native_prepare_job_crashed: 'Preparing the workspace stopped unexpectedly.',
-  native_prepare_no_result: 'Preparing the workspace ended without a result.',
+  get native_identifier_invalid() {
+    return uiI18n.t('failureReasons.theIdentifiersOfThisIntentCannotBe');
+  },
+  get execution_unavailable() {
+    return uiI18n.t('failureReasons.theAgentRuntimeCouldNotReadThe');
+  },
+  get execution_not_found() {
+    return uiI18n.t('failureReasons.theAgentRuntimeFoundNoRecordOf');
+  },
+  get native_execution_required() {
+    return uiI18n.t('failureReasons.theAgentRuntimeWasAskedToRun');
+  },
+  get native_repository_required() {
+    return uiI18n.t('failureReasons.theIntentHasNoRepositoryToWork');
+  },
+  get native_storage_unavailable() {
+    return uiI18n.t('failureReasons.theAgentRuntimeHasNoWorkspaceStorage');
+  },
+  get native_workspace_invalid() {
+    return uiI18n.t('failureReasons.theWorkspaceOfThisIntentOnThe');
+  },
+  get native_scope_active() {
+    return uiI18n.t('failureReasons.theAgentRuntimeCouldNotOpenThe');
+  },
+  get native_sandbox_invalid() {
+    return uiI18n.t('failureReasons.theSandboxSettingsThisIntentWasStarted');
+  },
+  get checkout_failed() {
+    return uiI18n.t('failureReasons.aRepositoryCouldNotBeCheckedOut');
+  },
+  get branch_setup_failed() {
+    return uiI18n.t('failureReasons.theIntentBranchCouldNotBeCreated');
+  },
+  get native_checkout_missing() {
+    return uiI18n.t('failureReasons.aRepositoryCheckoutIsMissingFromThe');
+  },
+  get native_record_failed() {
+    return uiI18n.t('failureReasons.theStartingPointOfTheRepositoriesCould');
+  },
+  get attachment_materialization_failed() {
+    return uiI18n.t('failureReasons.theFilesAttachedToTheIntentCould');
+  },
+  get native_methodology_setting_invalid() {
+    return uiI18n.t('failureReasons.theMethodologySettingThisIntentWasStarted');
+  },
+  get native_methodology_source_unreachable() {
+    return uiI18n.t('failureReasons.theMethodologyCouldNotBeFetchedFrom');
+  },
+  get native_methodology_source_invalid() {
+    return uiI18n.t('failureReasons.theMethodologyRepositoryAnsweredButWhatIt');
+  },
+  get native_methodology_install_failed() {
+    return uiI18n.t('failureReasons.theMethodologyCouldNotBeInstalledInto');
+  },
+  get native_methodology_record_failed() {
+    return uiI18n.t('failureReasons.theInstalledMethodologyCouldNotBeRecorded');
+  },
+  get native_workspace_busy() {
+    return uiI18n.t('failureReasons.theWorkspaceWasStillInUseBy');
+  },
+  get native_prepare_already_running() {
+    return uiI18n.t('failureReasons.anEarlierRequestWasAlreadyPreparingThe');
+  },
+  get native_prepare_callback_heartbeat_failed() {
+    return uiI18n.t('failureReasons.theAgentRuntimeCouldNotReachThe');
+  },
+  get native_prepare_job_crashed() {
+    return uiI18n.t('failureReasons.preparingTheWorkspaceStoppedUnexpectedly');
+  },
+  get native_prepare_no_result() {
+    return uiI18n.t('failureReasons.preparingTheWorkspaceEndedWithoutAResult');
+  },
   // A run of the agent
-  native_turn_invalid: 'The request to run the agent was not valid.',
-  native_workspace_not_prepared: 'The workspace was not fully prepared when the agent started.',
-  native_cli_unsupported: 'The agent tool selected for this run cannot run a native intent.',
-  mcp_config_error: 'The tool server settings of the space or the platform are not valid.',
-  runtime_mcp_gateway_only:
-    'This deployment only allows tool servers behind its gateway; remove the ones configured directly in the settings.',
-  cli_error: 'The agent could not be started, or it ended without saying how.',
-  cli_nonzero_exit: 'The agent exited with an error before it finished.',
-  native_turn_timeout: 'The agent did not finish its work within the time allowed.',
-  native_turn_failed: 'The methodology could not start the agent or read how its work ended.',
-  native_turn_already_running: 'An earlier request was already running the agent.',
-  native_turn_callback_heartbeat_failed:
-    'The agent runtime could not reach the platform while the agent ran.',
-  native_turn_job_crashed: 'The agent stopped unexpectedly.',
-  native_turn_no_result: 'The agent ended without a result the platform could read.',
+  get native_turn_invalid() {
+    return uiI18n.t('failureReasons.theRequestToRunTheAgentWas');
+  },
+  get native_workspace_not_prepared() {
+    return uiI18n.t('failureReasons.theWorkspaceWasNotFullyPreparedWhen');
+  },
+  get native_cli_unsupported() {
+    return uiI18n.t('failureReasons.theAgentToolSelectedForThisRun2');
+  },
+  get mcp_config_error() {
+    return uiI18n.t('failureReasons.theToolServerSettingsOfTheSpace');
+  },
+  get runtime_mcp_gateway_only() {
+    return uiI18n.t('failureReasons.thisDeploymentOnlyAllowsToolServersBehind');
+  },
+  get cli_error() {
+    return uiI18n.t('failureReasons.theAgentCouldNotBeStartedOr');
+  },
+  get cli_nonzero_exit() {
+    return uiI18n.t('failureReasons.theAgentExitedWithAnErrorBefore2');
+  },
+  get native_turn_timeout() {
+    return uiI18n.t('failureReasons.theAgentDidNotFinishItsWork');
+  },
+  get native_turn_failed() {
+    return uiI18n.t('failureReasons.theMethodologyCouldNotStartTheAgent');
+  },
+  get native_turn_already_running() {
+    return uiI18n.t('failureReasons.anEarlierRequestWasAlreadyRunningThe');
+  },
+  get native_turn_callback_heartbeat_failed() {
+    return uiI18n.t('failureReasons.theAgentRuntimeCouldNotReachThe2');
+  },
+  get native_turn_job_crashed() {
+    return uiI18n.t('failureReasons.theAgentStoppedUnexpectedly');
+  },
+  get native_turn_no_result() {
+    return uiI18n.t('failureReasons.theAgentEndedWithoutAResultThe');
+  },
   // The loop of the orchestrator (lambda/v2-orchestrator/native.js)
-  native_runtime_unsupported:
-    'The agent runtime of this space runs an image that cannot run a native intent yet.',
-  native_prepare_failed: 'The workspace could not be prepared.',
-  native_prepare_dispatch_failed: 'Preparing the workspace could not be sent to the agent runtime.',
-  native_prepare_callback_failed: 'Preparing the workspace did not report back in time.',
-  native_prepare_result_invalid:
-    'Preparing the workspace reported a result the platform could not read.',
-  native_turn_dispatch_failed:
-    'The request to run the agent could not be sent to the agent runtime.',
-  native_turn_callback_failed: 'The agent did not report back in time.',
-  native_turn_result_invalid: 'The agent reported a result the platform could not read.',
+  get native_runtime_unsupported() {
+    return uiI18n.t('failureReasons.theAgentRuntimeOfThisSpaceRuns');
+  },
+  get native_prepare_failed() {
+    return uiI18n.t('failureReasons.theWorkspaceCouldNotBePrepared');
+  },
+  get native_prepare_dispatch_failed() {
+    return uiI18n.t('failureReasons.preparingTheWorkspaceCouldNotBeSent');
+  },
+  get native_prepare_callback_failed() {
+    return uiI18n.t('failureReasons.preparingTheWorkspaceDidNotReportBack');
+  },
+  get native_prepare_result_invalid() {
+    return uiI18n.t('failureReasons.preparingTheWorkspaceReportedAResultThe');
+  },
+  get native_turn_dispatch_failed() {
+    return uiI18n.t('failureReasons.theRequestToRunTheAgentCould');
+  },
+  get native_turn_callback_failed() {
+    return uiI18n.t('failureReasons.theAgentDidNotReportBackIn');
+  },
+  get native_turn_result_invalid() {
+    return uiI18n.t('failureReasons.theAgentReportedAResultThePlatform');
+  },
 };
 
 export interface FailureDescription {
@@ -148,11 +309,11 @@ const STAGE_FAILED = /^stage_failed: ([^:]+): ([a-z][a-z0-9_]*)(?::|$)/;
 const CODE_PREFIX = /^([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?::|$)/;
 
 function sentenceFor(code: string | undefined, native: boolean): string {
-  if (!code) return GENERIC_FAILURE_SENTENCE;
+  if (!code) return genericFailureSentence();
   return (
     (native && NATIVE_FAILURE_SENTENCES[code]) ||
     FAILURE_SENTENCES[code] ||
-    GENERIC_FAILURE_SENTENCE
+    genericFailureSentence()
   );
 }
 

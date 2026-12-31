@@ -1,3 +1,5 @@
+import { sprintPhaseLabel } from '@/lib/displayNames';
+import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -23,6 +25,7 @@ export function IterationDetailView({
   onNavigate,
   onBack,
 }: IterationDetailViewProps) {
+  const { t } = useTranslation();
   const { project, sprint, progress } = info;
   const agentStatus = effectiveSprintStatus(sprint);
   const isAgentActive = agentStatus === 'running' || agentStatus === 'waiting';
@@ -52,7 +55,7 @@ export function IterationDetailView({
           <h1 className="text-lg font-bold tracking-tight">{sprint?.name ?? project.name}</h1>
           {sprint?.phase && (
             <Badge variant="outline" className="text-[10px] h-5 bg-muted/40">
-              {sprint.phase}
+              {sprintPhaseLabel(sprint.phase)}
             </Badge>
           )}
           {isAgentActive && (
@@ -61,7 +64,7 @@ export function IterationDetailView({
               className="gap-1 text-[10px] bg-agent-running/10 text-agent-running border-agent-running/30"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-agent-running animate-pulse" />
-              Live
+              {t('iterationDetailView.live')}
             </Badge>
           )}
         </div>
@@ -72,7 +75,7 @@ export function IterationDetailView({
           onClick={() => onNavigate(workbenchPath)}
         >
           <ExternalLink className="h-3 w-3" />
-          Open in workbench
+          {t('iterationDetailView.openInWorkbench')}
         </Button>
       </div>
 
@@ -86,17 +89,19 @@ export function IterationDetailView({
       <div className="space-y-4">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-2">
           <Bot className="h-3.5 w-3.5" />
-          Live Activity
+          {t('iterationDetailView.liveActivity')}
         </h3>
         <Card>
           <CardContent className="p-0">
             <div className="border-b px-4 py-3">
               <div className="flex items-center gap-2">
                 <Bot className="h-4 w-4 text-primary" />
-                <span className="text-sm font-medium">Agent activity</span>
+                <span className="text-sm font-medium">
+                  {t('iterationDetailView.agentActivity')}
+                </span>
                 {isAgentActive && (
                   <span className="text-[10px] text-agent-running font-medium ml-auto">
-                    Connected
+                    {t('git.connected')}
                   </span>
                 )}
               </div>
@@ -114,7 +119,9 @@ export function IterationDetailView({
             ) : (
               <div className="flex flex-col items-center justify-center py-10 px-4">
                 <Bot className="h-6 w-6 text-muted-foreground/30 mb-2" />
-                <p className="text-xs text-muted-foreground">No agent activity right now</p>
+                <p className="text-xs text-muted-foreground">
+                  {t('iterationDetailView.noAgentActivityRightNow')}
+                </p>
               </div>
             )}
           </CardContent>
@@ -124,10 +131,18 @@ export function IterationDetailView({
       {progress && progress.taskCount > 0 && (
         <div className="flex items-center gap-4 text-sm text-muted-foreground border rounded-lg px-4 py-3">
           <span className="font-medium text-foreground">
-            {progress.taskDoneCount}/{progress.taskCount} tasks
+            {progress.taskDoneCount}/{progress.taskCount} {t('agentStatusCards.tasks')}
           </span>
-          {progress.codeFileCount > 0 && <span>{progress.codeFileCount} files</span>}
-          {progress.requirementCount > 0 && <span>{progress.requirementCount} requirements</span>}
+          {progress.codeFileCount > 0 && (
+            <span>
+              {progress.codeFileCount} {t('iterationDetailView.files')}
+            </span>
+          )}
+          {progress.requirementCount > 0 && (
+            <span>
+              {progress.requirementCount} {t('iterationDetailView.requirements')}
+            </span>
+          )}
         </div>
       )}
     </div>

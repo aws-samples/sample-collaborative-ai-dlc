@@ -1,3 +1,5 @@
+import { I18nextProvider } from 'react-i18next';
+import { createUiI18n } from '@/lib/i18n';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -120,6 +122,21 @@ afterEach(() => {
 });
 
 describe('My work — branding and states', () => {
+  it('offers the first space in Japanese', () => {
+    render(
+      <I18nextProvider i18n={createUiI18n('ja')}>
+        <MemoryRouter>
+          <MyWork />
+        </MemoryRouter>
+      </I18nextProvider>,
+    );
+    expect(screen.getByRole('heading', { name: '自分の作業' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '最初のスペースを作成' })).toHaveAttribute(
+      'href',
+      '/dashboard?reopenCreateSpace=1',
+    );
+  });
+
   it('shows "My work" as the hero title and points a new user to their first space', () => {
     renderDashboard();
     expect(screen.getByRole('heading', { level: 1, name: 'My work' })).toBeInTheDocument();

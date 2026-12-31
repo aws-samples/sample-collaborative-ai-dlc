@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import {
   Download,
@@ -38,7 +40,7 @@ const CANCELLABLE_STATUSES: ReadonlySet<Intent['status']> = new Set([
   'CREATED',
   'FAILED',
 ]);
-const RUNNING_REASON = 'The engine still reports this run as running.';
+const runningReason = () => uiI18n.t('intent.runningReason');
 
 /** What the rule for Cancel reads: the status, and the engine of a native intent. */
 type CancelSubject = Pick<Intent, 'status' | 'engine'>;
@@ -64,14 +66,14 @@ export interface IntentRunActionState {
  */
 export function intentCancelAction(intent: CancelSubject): IntentRunActionState {
   const { status } = intent;
-  const label = status === 'FAILED' ? 'Close failed run' : 'Cancel run';
+  const label = status === 'FAILED' ? uiI18n.t('intent.closeFailed') : uiI18n.t('intent.cancelRun');
   if (CANCELLABLE_STATUSES.has(status) || stopsRunningAgent(intent)) {
     return { label, disabledReason: null, finished: false };
   }
-  if (status === 'RUNNING') return { label, disabledReason: RUNNING_REASON, finished: false };
+  if (status === 'RUNNING') return { label, disabledReason: runningReason(), finished: false };
   if (status === 'DRAFT')
-    return { label, disabledReason: 'Nothing has started yet.', finished: false };
-  return { label, disabledReason: 'This run has already finished.', finished: true };
+    return { label, disabledReason: uiI18n.t('intent.notStarted'), finished: false };
+  return { label, disabledReason: uiI18n.t('intent.ended'), finished: true };
 }
 
 /**
@@ -85,8 +87,8 @@ export function intentDeleteAction(
   if (!canDelete) return { allowed: false };
   return {
     allowed: true,
-    label: 'Delete intent',
-    disabledReason: status === 'RUNNING' ? RUNNING_REASON : null,
+    label: uiI18n.t('intent.delete'),
+    disabledReason: status === 'RUNNING' ? runningReason() : null,
     finished: false,
   };
 }
@@ -102,22 +104,22 @@ export interface CancelConfirmationCopy {
 export function cancelConfirmationCopy(
   intent: CancelSubject & Pick<Intent, 'title'>,
 ): CancelConfirmationCopy {
-  const title = intent.title?.trim() || 'this intent';
+  const title = intent.title?.trim() || uiI18n.t('intent.thisIntent');
   const { label } = intentCancelAction(intent);
   if (intent.status === 'FAILED') {
     return {
-      title: 'Close this failed run?',
-      description: `The failed run "${title}" will be closed and its pending questions retired. History and documents are preserved.`,
-      keep: 'Keep run',
+      title: uiI18n.t('intent.closeConfirm'),
+      description: uiI18n.t('intent.closeHint', { title }),
+      keep: uiI18n.t('intent.keepRun'),
       confirm: label,
     };
   }
   return {
-    title: 'Cancel this run?',
+    title: uiI18n.t('intent.cancelConfirm'),
     description: stopsRunningAgent(intent)
-      ? `The running agent will be stopped and "${title}" will end as cancelled. What the agent wrote stays in the workspace and is not delivered.`
-      : `"${title}" will stop and its pending questions will be retired. History and documents are preserved.`,
-    keep: 'Keep run',
+      ? uiI18n.t('intent.stopAgent', { title })
+      : uiI18n.t('intent.cancelHint', { title }),
+    keep: uiI18n.t('intent.keepRun'),
     confirm: label,
   };
 }
@@ -259,6 +261,7 @@ export function IntentActionsMenu({
   align = 'end',
   className,
 }: IntentActionsMenuProps) {
+  const { t } = useTranslation();
   const [confirming, setConfirming] = React.useState<Confirmation | null>(null);
   const [busy, setBusy] = React.useState(false);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
@@ -295,7 +298,7 @@ export function IntentActionsMenu({
   const hasDestructive = hasIntentRunActions(runActions);
   if (!hasPrimary && !hasDestructive) return null;
 
-  const title = intent.title?.trim() || 'this intent';
+  const title = intent.title?.trim() || t('intent.thisIntent');
 
   const runConfirmed = async () => {
     const action = confirming === 'cancel' ? onCancel : onDelete;
@@ -316,10 +319,10 @@ export function IntentActionsMenu({
       ? cancelConfirmationCopy(intent)
       : confirming === 'delete'
         ? {
-            title: 'Delete this intent?',
-            description: `"${title}" and all of its documents, questions, discussions and run history will be permanently removed. This cannot be undone.`,
-            keep: 'Keep intent',
-            confirm: 'Delete intent',
+            title: t('intent.deleteConfirm'),
+            description: t('intent.deleteHint', { title }),
+            keep: t('intent.keep'),
+            confirm: t('intent.delete'),
           }
         : null;
 
@@ -332,7 +335,7 @@ export function IntentActionsMenu({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Intent actions"
+            aria-label={t('intent.actions')}
             className={cn('h-8 w-8 text-muted-foreground', className)}
           >
             <MoreHorizontal aria-hidden="true" />
@@ -346,7 +349,7 @@ export function IntentActionsMenu({
           {onConfiguration ? (
             <DropdownMenuItem onSelect={afterClose(onConfiguration)}>
               <Settings2 aria-hidden="true" />
-              Intent configuration
+              {t('intent.configuration')}
             </DropdownMenuItem>
           ) : null}
           {onReshape ? (
@@ -356,7 +359,7 @@ export function IntentActionsMenu({
             >
               <GitBranch aria-hidden="true" />
               <span className="flex min-w-0 flex-col">
-                <span>Reshape remaining stages</span>
+                <span>{t('intent.reshape')}</span>
                 {reshapeDisabledReason ? (
                   <span className="text-xs text-muted-foreground">{reshapeDisabledReason}</span>
                 ) : null}
@@ -370,7 +373,7 @@ export function IntentActionsMenu({
             >
               <Download aria-hidden="true" />
               <span className="flex min-w-0 flex-col">
-                <span>Download workspace</span>
+                <span>{t('intent.download')}</span>
                 {exportDisabledReason ? (
                   <span className="text-xs text-muted-foreground">{exportDisabledReason}</span>
                 ) : null}
@@ -380,13 +383,13 @@ export function IntentActionsMenu({
           {onAudit ? (
             <DropdownMenuItem onSelect={afterClose(onAudit)}>
               <ScrollText aria-hidden="true" />
-              Audit
+              {t('navigation.audit')}
             </DropdownMenuItem>
           ) : null}
           {onNewVersion ? (
             <DropdownMenuItem onSelect={afterClose(onNewVersion)}>
               <Milestone aria-hidden="true" />
-              Rerun intent with another AI-DLC version
+              {t('intent.rerun')}
             </DropdownMenuItem>
           ) : null}
           {extraItems}

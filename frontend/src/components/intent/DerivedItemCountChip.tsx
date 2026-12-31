@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Layers } from 'lucide-react';
 import { focusWorkProduct } from '@/components/intent/workProductsFocus';
@@ -14,6 +15,7 @@ interface DerivedItemCountChipProps {
 }
 
 export function DerivedItemCountChip({ artifactId, count, className }: DerivedItemCountChipProps) {
+  const { t: translate } = useTranslation();
   if (count === 0) return null;
   return (
     <button
@@ -23,8 +25,8 @@ export function DerivedItemCountChip({ artifactId, count, className }: DerivedIt
         'text-2xs tabular-nums text-secondary-foreground hover:bg-secondary/70 transition-colors',
         className,
       )}
-      aria-label={`Show ${count} item${count !== 1 ? 's' : ''} derived from this document`}
-      title={`${count} item${count !== 1 ? 's' : ''} derived from this document — click to reveal`}
+      aria-label={translate('quantities.showItems', { count })}
+      title={translate('quantities.derivedItems', { count })}
       onClick={(e) => {
         e.stopPropagation();
         focusWorkProduct({ kind: 'item', id: '', filterArtifactId: artifactId });

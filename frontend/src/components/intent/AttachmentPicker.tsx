@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, Paperclip, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -50,16 +51,18 @@ export function AttachmentPicker({
   error = null,
   children,
 }: AttachmentPickerProps) {
+  const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const cannotPick = disabled || busy || files.length >= MAX_ATTACHMENTS;
   return (
     <div className="space-y-2">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
-          <Label className="block text-sm font-medium">Attachments (optional)</Label>
+          <Label className="block text-sm font-medium">
+            {t('attachmentPicker.attachmentsOptional')}
+          </Label>
           <p className="text-xs text-muted-foreground">
-            PDF, DOCX, XLSX, text, Markdown, CSV, HTML, or images (PNG, JPEG, WebP, SVG). Up to 50
-            files, 5 MB each, 25 MB total.
+            {t('attachmentPicker.pdfDOCXXLSXTextMarkdownCSVHTML')}
           </p>
         </div>
         <input
@@ -67,7 +70,7 @@ export function AttachmentPicker({
           type="file"
           className="hidden"
           data-testid="attachment-picker"
-          aria-label="Choose attachment files"
+          aria-label={t('attachmentPicker.chooseAttachmentFiles')}
           accept={ATTACHMENT_ACCEPT}
           multiple
           disabled={cannotPick}
@@ -86,7 +89,7 @@ export function AttachmentPicker({
           onClick={() => input.current?.click()}
         >
           <Paperclip className="mr-1.5 h-3.5 w-3.5" />
-          Attach files
+          {t('attachmentPicker.attachFiles')}
         </Button>
       </div>
       {(busy || progress !== null) && <AttachmentUploadProgress value={progress} />}
@@ -141,6 +144,7 @@ function AttachmentFile({
   file: AttachmentItem;
   removing: boolean;
 }) {
+  const { t } = useTranslation();
   const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -170,13 +174,20 @@ function AttachmentFile({
       }
     } catch (reason) {
       if (mounted.current)
-        setError(reason instanceof Error ? reason.message : 'File access failed');
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : t('discussionAttachmentCards.fileAccessFailed'),
+        );
     } finally {
       if (mounted.current) setBusy(false);
     }
   };
   return (
-    <li className="rounded-md border text-xs" aria-label={`Attachment ${file.filename}`}>
+    <li
+      className="rounded-md border text-xs"
+      aria-label={t('discussionComposer.attachmentFilename', { filename: file.filename })}
+    >
       <div className="flex items-start">
         <button
           ref={trigger}
@@ -184,7 +195,7 @@ function AttachmentFile({
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-md p-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
           disabled={busy || removing}
           aria-busy={busy}
-          aria-label={`${image ? 'Preview' : 'Download'} ${file.filename}`}
+          aria-label={`${image ? t('aidlcReleasesTab.preview') : t('discussionAttachmentCards.download')} ${file.filename}`}
           onClick={() => void openFile(image)}
         >
           <DiscussionAttachmentIcon
@@ -206,7 +217,7 @@ function AttachmentFile({
           size="icon"
           className="m-2 h-6 w-6 shrink-0"
           disabled={disabled || removing}
-          aria-label={`Remove ${file.filename}`}
+          aria-label={t('attachmentPicker.removeFilename', { filename: file.filename })}
           onClick={() => void onRemove(file.attachmentId)}
         >
           <X className="h-3 w-3" />
@@ -240,7 +251,7 @@ function AttachmentFile({
               alt={file.filename}
               className="max-w-full"
               onError={() =>
-                setError('Preview could not be loaded. Close and reopen it to refresh access.')
+                setError(t('discussionAttachmentCards.previewCouldNotBeLoadedCloseAnd'))
               }
             />
           )}
@@ -251,7 +262,7 @@ function AttachmentFile({
           )}
           <DialogFooter>
             <Button type="button" size="sm" disabled={busy} onClick={() => void openFile(false)}>
-              <Download aria-hidden="true" /> Download
+              <Download aria-hidden="true" /> {t('discussionAttachmentCards.download')}
             </Button>
           </DialogFooter>
         </DialogContent>

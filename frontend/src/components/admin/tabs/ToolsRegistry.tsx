@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -60,7 +62,12 @@ import {
 import { rustInstallerScript } from './tool-presets';
 import { ApiError } from '@/services/api';
 import { cn } from '@/lib/utils';
-import { ecrImageConsoleUrl, httpsHref, scanFindingsNote } from '@/lib/ecrConsole';
+import {
+  ecrImageConsoleUrl,
+  httpsHref,
+  scanFindingsNote,
+  scanSeverityLabel,
+} from '@/lib/ecrConsole';
 import { Disclosure, ProcessOverview } from './environment-builder/ui';
 import { toolVersionArchitecture } from './environment-builder/model';
 
@@ -80,7 +87,9 @@ type ToolFilter = 'all' | 'attention' | 'progress' | 'published';
 const PRESETS = ['generic', 'java', 'go', 'rust', 'maven', 'gradle', 'dotnet'] as const;
 type VerificationPreset = (typeof PRESETS)[number];
 const PRESET_LABELS: Record<VerificationPreset, string> = {
-  generic: 'Other CLI',
+  get generic() {
+    return uiI18n.t('toolsRegistry.otherCLI');
+  },
   java: 'Java JDK',
   go: 'Go SDK',
   rust: 'Rust toolchain',
@@ -90,24 +99,44 @@ const PRESET_LABELS: Record<VerificationPreset, string> = {
 };
 const TOOL_PROCESS_STEPS = [
   {
-    label: 'Define',
-    description: 'Choose the distribution, exact version, architecture, and download.',
+    get label() {
+      return uiI18n.t('toolsRegistry.define');
+    },
+    get description() {
+      return uiI18n.t('toolsRegistry.chooseTheDistributionExactVersionArchitectureAnd');
+    },
   },
   {
-    label: 'Build',
-    description: 'CodeBuild creates the reusable tool artifact.',
+    get label() {
+      return uiI18n.t('toolsRegistry.build');
+    },
+    get description() {
+      return uiI18n.t('toolsRegistry.codebuildCreatesTheReusableToolArtifact');
+    },
   },
   {
-    label: 'Check',
-    description: 'Automatic functional and package checks run.',
+    get label() {
+      return uiI18n.t('toolsRegistry.check');
+    },
+    get description() {
+      return uiI18n.t('toolsRegistry.automaticFunctionalAndPackageChecksRun');
+    },
   },
   {
-    label: 'Publish',
-    description: 'Make the version available to environments.',
+    get label() {
+      return uiI18n.t('toolsRegistry.publish');
+    },
+    get description() {
+      return uiI18n.t('toolsRegistry.makeTheVersionAvailableToEnvironments');
+    },
   },
   {
-    label: 'Recommend',
-    description: 'Optionally make it the default for new environments.',
+    get label() {
+      return uiI18n.t('toolsRegistry.recommend');
+    },
+    get description() {
+      return uiI18n.t('toolsRegistry.optionallyMakeItTheDefaultForNew');
+    },
   },
 ] as const;
 
@@ -462,29 +491,35 @@ const CHECKSUM_PATTERN = {
 
 const validateToolForm = (form: ToolForm, creatingTool: boolean) => {
   const issues: string[] = [];
-  if (creatingTool && !form.name.trim()) issues.push('Give the tool family a name.');
+  if (creatingTool && !form.name.trim())
+    issues.push(uiI18n.t('toolsRegistry.giveTheToolFamilyAName'));
   if (!form.version.trim()) {
-    issues.push('Enter the exact version.');
+    issues.push(uiI18n.t('toolsRegistry.enterTheExactVersion'));
   } else if (!VERSION_PATTERN.test(form.version.trim())) {
-    issues.push('The version must start with a number, for example 21.0.8.9.1.');
+    issues.push(uiI18n.t('toolsRegistry.theVersionMustStartWithANumber'));
   }
   if (!creatingTool && !form.distribution.trim()) {
-    issues.push('Name the distribution, for example Amazon Corretto.');
+    issues.push(uiI18n.t('toolsRegistry.nameTheDistributionForExampleAmazonCorretto'));
   }
   if (!creatingTool && !form.versionPublisher.trim()) {
-    issues.push('Name the publisher for this distribution.');
+    issues.push(uiI18n.t('toolsRegistry.nameThePublisherForThisDistribution'));
   }
   if (!form.sourceUrl.trim()) {
-    issues.push(`Add the ${ARCHITECTURE_LABELS[form.architecture]} download URL.`);
+    issues.push(
+      uiI18n.t('toolsRegistry.addTheValueDownloadURL', {
+        value: ARCHITECTURE_LABELS[form.architecture],
+      }),
+    );
   } else {
     try {
       const source = new URL(form.sourceUrl.trim());
-      if (source.protocol !== 'https:') issues.push('The download URL must use HTTPS.');
+      if (source.protocol !== 'https:')
+        issues.push(uiI18n.t('toolsRegistry.theDownloadURLMustUseHTTPS'));
       if (source.username || source.password || source.hash || source.search) {
-        issues.push('Use a direct download URL without credentials, fragments, or query values.');
+        issues.push(uiI18n.t('toolsRegistry.useADirectDownloadURLWithoutCredentials'));
       }
     } catch {
-      issues.push('Enter a valid download URL.');
+      issues.push(uiI18n.t('toolsRegistry.enterAValidDownloadURL'));
     }
   }
   if (
@@ -492,30 +527,37 @@ const validateToolForm = (form: ToolForm, creatingTool: boolean) => {
     !CHECKSUM_PATTERN[form.publisherChecksumAlgorithm].test(form.publisherChecksum.trim())
   ) {
     issues.push(
-      `The optional ${form.publisherChecksumAlgorithm.toUpperCase()} checksum must contain only the digest characters.`,
+      uiI18n.t('toolsRegistry.theOptionalValueChecksumMustContainOnly', {
+        value: form.publisherChecksumAlgorithm.toUpperCase(),
+      }),
     );
   }
-  if (!form.executables.trim()) issues.push('Advanced options need at least one executable.');
-  if (!form.versionCommand.trim()) issues.push('Advanced options need a version command.');
-  if (!form.expectedVersion.trim()) issues.push('Advanced options need expected version output.');
+  if (!form.executables.trim())
+    issues.push(uiI18n.t('toolsRegistry.advancedOptionsNeedAtLeastOneExecutable'));
+  if (!form.versionCommand.trim())
+    issues.push(uiI18n.t('toolsRegistry.advancedOptionsNeedAVersionCommand'));
+  if (!form.expectedVersion.trim())
+    issues.push(uiI18n.t('toolsRegistry.advancedOptionsNeedExpectedVersionOutput'));
   if (form.installerMode === 'script' && !form.installerScript.trim()) {
-    issues.push('Add the custom installer script or use standard archive extraction.');
+    issues.push(uiI18n.t('toolsRegistry.addTheCustomInstallerScriptOrUse'));
   }
   return [...new Set(issues)];
 };
 
 const issueLabel = (path: string) => {
-  if (path === 'version') return 'Version';
-  if (path === 'distribution') return 'Distribution';
-  if (path === 'publisher') return 'Publisher';
-  if (path.startsWith('source.url')) return 'Download URL';
-  if (path.startsWith('source.expectedChecksum')) return 'Publisher checksum';
-  if (path.startsWith('installer')) return 'Archive installation';
-  if (path.startsWith('executables')) return 'Executables';
-  if (path.startsWith('dependencies')) return 'Dependencies';
-  if (path.startsWith('aptPackages')) return 'Required packages';
-  if (path.startsWith('environmentVariables')) return 'Environment variables';
-  if (path.startsWith('verification')) return 'Verification';
+  if (path === 'version') return uiI18n.t('aidlcReleasesTab.version');
+  if (path === 'distribution') return uiI18n.t('toolsRegistry.distribution');
+  if (path === 'publisher') return uiI18n.t('toolsRegistry.publisher');
+  if (path.startsWith('source.url')) return uiI18n.t('toolsRegistry.downloadURL');
+  if (path.startsWith('source.expectedChecksum'))
+    return uiI18n.t('toolsRegistry.publisherChecksum');
+  if (path.startsWith('installer')) return uiI18n.t('toolsRegistry.archiveInstallation');
+  if (path.startsWith('executables')) return uiI18n.t('toolsRegistry.executables');
+  if (path.startsWith('dependencies')) return uiI18n.t('graphNodePanel.dependencies');
+  if (path.startsWith('aptPackages')) return uiI18n.t('toolsRegistry.requiredPackages');
+  if (path.startsWith('environmentVariables'))
+    return uiI18n.t('toolsRegistry.environmentVariables');
+  if (path.startsWith('verification')) return uiI18n.t('toolsRegistry.verification');
   return path;
 };
 
@@ -532,9 +574,13 @@ const toolErrorMessage = (reason: unknown) => {
       )
       .map((entry) => `${issueLabel(entry.path)}: ${entry.message}`);
     if (details.length)
-      return `Check these fields:\n${details.map((item) => `• ${item}`).join('\n')}`;
+      return uiI18n.t('toolsRegistry.checkTheseFieldsValue', {
+        value: details.map((item) => `• ${item}`).join('\n'),
+      });
   }
-  return reason instanceof Error ? reason.message : 'Unable to save the tool version';
+  return reason instanceof Error
+    ? reason.message
+    : uiI18n.t('toolsRegistry.unableToSaveTheToolVersion');
 };
 
 const statusClass = (status: string) => {
@@ -559,7 +605,7 @@ const scanExpired = (version: ManagedToolVersion) =>
 // What ECR answered, without the error class name and in sentence case.
 const scanUnavailableReason = (version: ManagedToolVersion) => {
   if (scanExpired(version)) {
-    return 'ECR no longer scans this image because its scan eligibility expired.';
+    return uiI18n.t('toolsRegistry.ecrNoLongerScansThisImageBecause');
   }
   const reason = (version.scanFindings?.description ?? '')
     .replace(/^\w+Error:\s*/, '')
@@ -569,29 +615,31 @@ const scanUnavailableReason = (version: ManagedToolVersion) => {
   const [first = '', ...rest] = reason.split(' ');
   const lead = first === first.toUpperCase() ? first : first.toLowerCase();
   return reason
-    ? `ECR could not scan this image: ${[lead, ...rest].join(' ')}.`
-    : 'ECR could not scan this image.';
+    ? uiI18n.t('toolsRegistry.ecrCouldNotScanThisImageValue', { value: [lead, ...rest].join(' ') })
+    : uiI18n.t('toolsRegistry.ecrCouldNotScanThisImage');
 };
 
 // What the administrator can do about it, shown with the status.
 const scanUnavailableActions = (version: ManagedToolVersion) =>
   scanExpired(version)
-    ? 'Rebuild the version to build and scan a new image, or continue without a scan.'
-    : 'This is a scan limitation, not a detected vulnerability. The platform checks the scan again periodically, for example after enhanced scanning is turned on in the ECR registry settings. You can also rebuild the version or continue without a scan.';
+    ? uiI18n.t('toolsRegistry.rebuildTheVersionToBuildAndScan')
+    : uiI18n.t('toolsRegistry.thisIsAScanLimitationNotA');
 
 const toolStatusLabel = (version: ManagedToolVersion) => {
   if (version.status === 'SECURITY_REVIEW') {
-    if (scanExpired(version)) return 'Scan expired';
-    return isScanUnavailable(version) ? 'Scan unavailable' : 'Review required';
+    if (scanExpired(version)) return uiI18n.t('toolsRegistry.scanExpired');
+    return isScanUnavailable(version)
+      ? uiI18n.t('toolsRegistry.scanUnavailable')
+      : uiI18n.t('toolsRegistry.reviewRequired');
   }
   const labels: Record<string, string> = {
-    DRAFT: 'Draft',
-    QUEUED: 'Queued',
-    BUILDING: 'Building',
-    SCANNING: 'Checking image',
-    READY: 'Ready to publish',
-    PUBLISHED: 'Published',
-    FAILED: 'Needs attention',
+    DRAFT: uiI18n.t('status.draft'),
+    QUEUED: uiI18n.t('toolsRegistry.queued'),
+    BUILDING: uiI18n.t('status.building'),
+    SCANNING: uiI18n.t('toolsRegistry.checkingImage'),
+    READY: uiI18n.t('toolsRegistry.readyToPublish'),
+    PUBLISHED: uiI18n.t('environmentRegistry.published'),
+    FAILED: uiI18n.t('status.attention'),
   };
   return labels[version.status] ?? version.status.replaceAll('_', ' ');
 };
@@ -607,23 +655,26 @@ const filterTool = (tool: ManagedTool, filter: ToolFilter) => {
 };
 
 const toolSidebarTask = (tool: ManagedTool, version: ManagedToolVersion | null) => {
-  if (!version) return 'Add the first version';
-  if (version.status === 'DRAFT') return 'Build and verify this version';
-  if (version.status === 'QUEUED') return 'Waiting for the build';
-  if (version.status === 'BUILDING') return 'Building and verifying version';
-  if (version.status === 'SCANNING') return 'Scanning tool image packages';
+  if (!version) return uiI18n.t('toolsRegistry.addTheFirstVersion');
+  if (version.status === 'DRAFT') return uiI18n.t('toolsRegistry.buildAndVerifyThisVersion');
+  if (version.status === 'QUEUED') return uiI18n.t('toolsRegistry.waitingForTheBuild');
+  if (version.status === 'BUILDING') return uiI18n.t('toolsRegistry.buildingAndVerifyingVersion');
+  if (version.status === 'SCANNING') return uiI18n.t('toolsRegistry.scanningToolImagePackages');
   if (version.status === 'SECURITY_REVIEW') {
-    if (scanExpired(version)) return 'Rebuild to scan a new image';
-    return isScanUnavailable(version) ? 'Review the scan limitation' : 'Review security findings';
+    if (scanExpired(version)) return uiI18n.t('toolsRegistry.rebuildToScanANewImage');
+    return isScanUnavailable(version)
+      ? uiI18n.t('toolsRegistry.reviewTheScanLimitation')
+      : uiI18n.t('environmentRegistry.reviewSecurityFindings');
   }
-  if (version.status === 'READY') return 'Publish this version';
+  if (version.status === 'READY') return uiI18n.t('toolsRegistry.publishThisVersion');
   if (version.status === 'PUBLISHED') {
     return isRecommended(tool, version)
-      ? 'Recommended for new environments'
-      : 'Available to environments';
+      ? uiI18n.t('toolsRegistry.recommendedForNewEnvironments')
+      : uiI18n.t('toolsRegistry.availableToEnvironments');
   }
-  if (version.status === 'FAILED') return 'Correct or retry the failed build';
-  return 'Review version status';
+  if (version.status === 'FAILED')
+    return uiI18n.t('environmentRegistry.correctOrRetryTheFailedBuild');
+  return uiI18n.t('toolsRegistry.reviewVersionStatus');
 };
 
 function ToolStatus({ version }: { version: ManagedToolVersion }) {
@@ -658,6 +709,7 @@ function ToolLifecycle({
   version: ManagedToolVersion;
   recommended: boolean;
 }) {
+  const { t } = useTranslation();
   const scanUnsupported = isScanUnavailable(version);
   const counts = version.scanFindings?.severityCounts ?? {};
   const critical = Number(counts.CRITICAL ?? 0);
@@ -691,25 +743,25 @@ function ToolLifecycle({
 
   const statusMessage =
     version.status === 'DRAFT'
-      ? 'The definition is ready. Start the build when the download URL and version look correct.'
+      ? t('toolsRegistry.theDefinitionIsReadyStartTheBuild')
       : ['QUEUED', 'BUILDING'].includes(version.status)
-        ? 'CodeBuild is downloading the source and creating the reusable tool artifact.'
+        ? t('toolsRegistry.codebuildIsDownloadingTheSourceAndCreating')
         : version.status === 'SCANNING'
-          ? 'The image was built. ECR is checking its operating-system packages.'
+          ? t('toolsRegistry.theImageWasBuiltECRIsChecking')
           : version.status === 'SECURITY_REVIEW' && scanUnsupported
             ? `${scanUnavailableReason(version)} ${scanUnavailableActions(version)}`
             : version.status === 'SECURITY_REVIEW' && version.scanFindings?.incomplete
-              ? `The part of the scan the platform read holds ${critical} Critical and ${high} High package findings, and the unread findings may include more. Review the complete findings before continuing.`
+              ? t('toolsRegistry.thePartOfTheScanThePlatform', { critical, high })
               : version.status === 'SECURITY_REVIEW'
-                ? `ECR found ${critical} Critical and ${high} High package findings. Review them before continuing.`
+                ? t('toolsRegistry.ecrFoundCriticalCriticalAndHighHigh', { critical, high })
                 : version.status === 'READY'
-                  ? 'Build and checks are complete. Publish this version to make it available.'
+                  ? t('toolsRegistry.buildAndChecksAreCompletePublishThis')
                   : version.status === 'PUBLISHED' && !recommended
-                    ? 'Published versions can be selected explicitly. Make this recommended to use it by default.'
+                    ? t('toolsRegistry.publishedVersionsCanBeSelectedExplicitlyMake')
                     : version.status === 'PUBLISHED'
-                      ? 'This is the recommended published version for the tool family.'
+                      ? t('toolsRegistry.thisIsTheRecommendedPublishedVersionFor')
                       : version.failure?.detail ||
-                        'The last attempt needs attention before continuing.';
+                        t('toolsRegistry.theLastAttemptNeedsAttentionBeforeContinuing');
 
   return (
     <div className="rounded-xl border bg-card px-3 py-3">
@@ -786,14 +838,14 @@ function ToolLifecycle({
           {version.buildLogUrl && (
             <Button size="sm" variant="outline" asChild>
               <a href={version.buildLogUrl} target="_blank" rel="noreferrer">
-                CodeBuild logs <ExternalLink className="h-3.5 w-3.5" />
+                {t('toolsRegistry.codebuildLogs')} <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </Button>
           )}
           {ecrUrl && version.imageDigest && (
             <Button size="sm" variant="outline" asChild>
               <a href={ecrUrl} target="_blank" rel="noreferrer">
-                Open ECR <ExternalLink className="h-3.5 w-3.5" />
+                {t('toolsRegistry.openECR')} <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </Button>
           )}
@@ -804,11 +856,16 @@ function ToolLifecycle({
 }
 
 const SOURCE_TRUST_LABELS = {
-  PLATFORM_PINNED: 'Platform pinned',
-  PUBLISHER_VERIFIED: 'Publisher verified',
+  get PLATFORM_PINNED() {
+    return uiI18n.t('toolsRegistry.platformPinned');
+  },
+  get PUBLISHER_VERIFIED() {
+    return uiI18n.t('toolsRegistry.publisherVerified');
+  },
 } as const;
 
 function VersionEvidence({ version }: { version: ManagedToolVersion }) {
+  const { t } = useTranslation();
   const findings = version.scanFindings?.findings ?? [];
   const incomplete = version.scanFindings?.incomplete === true;
   const findingsNote = scanFindingsNote(
@@ -816,6 +873,7 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
     Boolean(version.securityFindingsAcceptedAt),
   );
   const imageFindingsUrl = ecrImageConsoleUrl(version.imageUri, version.imageDigest);
+  const labelSpace = uiI18n.resolvedLanguage === 'ja' ? '' : ' ';
   const scanUnsupported = isScanUnavailable(version);
   const scanLimitationAccepted =
     scanUnsupported &&
@@ -826,31 +884,37 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-xl border p-3">
           <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Source
+            {t('toolsRegistry.source')}
           </p>
           <p className="mt-2 text-xs font-medium">
-            {version.source ? SOURCE_TRUST_LABELS[version.source.trustLevel] : 'Waiting for build'}
+            {version.source
+              ? SOURCE_TRUST_LABELS[version.source.trustLevel]
+              : t('toolsRegistry.waitingForBuild')}
           </p>
           {version.source && (
             <>
-              <p className="mt-1 text-[10px] text-muted-foreground">Download complete</p>
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                {t('toolsRegistry.downloadComplete')}
+              </p>
               <a
                 href={version.source.requestedUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="mt-1 inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
               >
-                View download <ExternalLink className="h-3 w-3" />
+                {t('toolsRegistry.viewDownload')} <ExternalLink className="h-3 w-3" />
               </a>
             </>
           )}
         </div>
         <div className="rounded-xl border p-3">
           <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Artifact
+            {t('toolsRegistry.artifact')}
           </p>
           <p className="mt-2 text-xs font-medium">
-            {version.imageDigest ? 'Image created' : 'Waiting for build'}
+            {version.imageDigest
+              ? t('toolsRegistry.imageCreated')
+              : t('toolsRegistry.waitingForBuild')}
           </p>
           {version.imageSizeBytes ? (
             <p className="mt-1 font-mono text-[10px] text-muted-foreground">
@@ -860,14 +924,14 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
         </div>
         <div className="rounded-xl border p-3">
           <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Functional check
+            {t('toolsRegistry.functionalCheck')}
           </p>
           <p className="mt-2 text-xs font-medium">
-            {version.verification ? 'Passed' : 'Waiting for checks'}
+            {version.verification ? t('status.passed') : t('toolsRegistry.waitingForChecks')}
           </p>
           {scanUnsupported && scanLimitationAccepted && (
             <p className="mt-1 text-[10px] text-muted-foreground">
-              Automated package scan was unavailable and reviewed.
+              {t('toolsRegistry.automatedPackageScanWasUnavailableAndReviewed')}
             </p>
           )}
         </div>
@@ -889,7 +953,7 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
               rel="noreferrer"
               className="mt-1.5 inline-flex items-center gap-1 text-primary hover:underline"
             >
-              View all findings in ECR <ExternalLink className="h-3 w-3" />
+              {t('toolsRegistry.viewAllFindingsInECR')} <ExternalLink className="h-3 w-3" />
             </a>
           )}
         </div>
@@ -902,7 +966,7 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
               className="grid gap-2 px-3 py-2 text-[11px] sm:grid-cols-[7.5rem_minmax(0,1fr)_auto]"
             >
               <Badge variant="outline" className="w-fit font-mono text-[10px]">
-                {finding.severity}
+                {scanSeverityLabel(finding.severity, true)}
               </Badge>
               <span className="truncate font-mono">{finding.id}</span>
               {httpsHref(finding.uri) ? (
@@ -912,13 +976,13 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 font-mono text-primary hover:underline"
                 >
-                  {finding.packageName ?? 'Unknown package'}
+                  {finding.packageName ?? t('toolsRegistry.unknownPackage')}
                   {finding.packageVersion ? ` ${finding.packageVersion}` : ''}
                   <ExternalLink className="h-3 w-3" />
                 </a>
               ) : (
                 <span className="font-mono text-muted-foreground">
-                  {finding.packageName ?? 'Unknown package'}
+                  {finding.packageName ?? t('toolsRegistry.unknownPackage')}
                   {finding.packageVersion ? ` ${finding.packageVersion}` : ''}
                 </span>
               )}
@@ -928,27 +992,57 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
       )}
       {version.securityFindingsAcceptedAt && (
         <p className="text-[11px] text-muted-foreground">
-          {scanUnsupported ? 'Automated scan limitation' : 'Package findings'} reviewed by{' '}
-          {version.securityFindingsAcceptedBy ?? 'an administrator'} on{' '}
+          {scanUnsupported
+            ? t('toolsRegistry.automatedScanLimitation')
+            : t('toolsRegistry.packageFindings')}{' '}
+          {t('toolsRegistry.reviewedBy')}
+          {labelSpace}
+          {version.securityFindingsAcceptedBy ?? uiI18n.t('toolsRegistry.administrator')}{' '}
+          {t('toolsRegistry.on')}
+          {labelSpace}
           {new Date(version.securityFindingsAcceptedAt).toLocaleString()}.
         </p>
       )}
       {(version.source || version.imageDigest || version.scanFindings) && (
         <Disclosure
-          title="Technical details"
+          title={t('toolsRegistry.technicalDetails')}
           contentClassName="space-y-2 font-mono text-[10px] text-muted-foreground"
         >
-          {version.source && <p className="break-all">Source SHA-256: {version.source.sha256}</p>}
-          {version.imageDigest && <p className="break-all">Image: {version.imageDigest}</p>}
-          {version.scanFindings?.status && <p>Scan status: {version.scanFindings.status}</p>}
+          {version.source && (
+            <p className="break-all">
+              {t('toolsRegistry.sourceSHA256')}
+              {labelSpace}
+              {version.source.sha256}
+            </p>
+          )}
+          {version.imageDigest && (
+            <p className="break-all">
+              {t('toolsRegistry.image')}
+              {labelSpace}
+              {version.imageDigest}
+            </p>
+          )}
+          {version.scanFindings?.status && (
+            <p>
+              {t('toolsRegistry.scanStatus')}
+              {labelSpace}
+              {version.scanFindings.status}
+            </p>
+          )}
           {typeof version.verification?.runtimeCompatibilityVersion === 'string' && (
-            <p>Runtime contract: {String(version.verification.runtimeCompatibilityVersion)}</p>
+            <p>
+              {t('toolsRegistry.runtimeContract')}
+              {labelSpace}
+              {String(version.verification.runtimeCompatibilityVersion)}
+            </p>
           )}
         </Disclosure>
       )}
       {version.failure && (
         <div className="border-l-2 border-destructive/60 pl-3 text-xs text-destructive">
-          <div className="font-medium">{version.failure.reason ?? 'Build failed'}</div>
+          <div className="font-medium">
+            {version.failure.reason ?? t('toolsRegistry.buildFailed')}
+          </div>
           {version.failure.detail && <div className="mt-1">{version.failure.detail}</div>}
         </div>
       )}
@@ -957,6 +1051,7 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
 }
 
 function VersionDetails({ tool, version }: { tool: ManagedTool; version: ManagedToolVersion }) {
+  const { t } = useTranslation();
   const needsEvidence =
     version.status === 'FAILED' ||
     (version.status === 'SECURITY_REVIEW' && !isScanUnavailable(version));
@@ -972,13 +1067,15 @@ function VersionDetails({ tool, version }: { tool: ManagedTool; version: Managed
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            aria-label="Details and evidence"
+            aria-label={t('toolsRegistry.detailsAndEvidence')}
             className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left"
           >
             <span>
-              <span className="block text-xs font-semibold">Details and evidence</span>
+              <span className="block text-xs font-semibold">
+                {t('toolsRegistry.detailsAndEvidence')}
+              </span>
               <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                Source, image, checks, and technical metadata.
+                {t('toolsRegistry.sourceImageChecksAndTechnicalMetadata')}
               </span>
             </span>
             <ChevronDown
@@ -993,7 +1090,7 @@ function VersionDetails({ tool, version }: { tool: ManagedTool; version: Managed
           <div className="space-y-3 border-t bg-muted/[0.03] p-3">
             <div className="grid gap-3 rounded-lg border bg-background p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
               <div>
-                <p className="text-muted-foreground">Distribution</p>
+                <p className="text-muted-foreground">{t('toolsRegistry.distribution')}</p>
                 <p className="mt-1 font-medium">
                   {version.definition.distribution ??
                     version.definition.publisher ??
@@ -1001,15 +1098,15 @@ function VersionDetails({ tool, version }: { tool: ManagedTool; version: Managed
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">Publisher</p>
+                <p className="text-muted-foreground">{t('toolsRegistry.publisher')}</p>
                 <p className="mt-1 font-medium">{version.definition.publisher ?? tool.publisher}</p>
               </div>
               <div>
-                <p className="text-muted-foreground">Version</p>
+                <p className="text-muted-foreground">{t('aidlcReleasesTab.version')}</p>
                 <p className="mt-1 font-mono">{version.definition.version}</p>
               </div>
               <div>
-                <p className="text-muted-foreground">Tool type</p>
+                <p className="text-muted-foreground">{t('toolsRegistry.toolType')}</p>
                 <p className="mt-1 font-medium">
                   {PRESET_LABELS[version.definition.verification.preset]}
                 </p>
@@ -1048,6 +1145,7 @@ function ToolVersionForm({
   onCancel: () => void;
   onSubmit: () => void;
 }) {
+  const { t } = useTranslation();
   // A clone opens the advanced options so the copied definition can be read.
   const [advancedOpen, setAdvancedOpen] = useState(editing || Boolean(cloneOf));
   const issues = validateToolForm(form, creatingTool);
@@ -1074,14 +1172,14 @@ function ToolVersionForm({
         <h3 className="text-sm font-semibold">
           {creatingTool
             ? cloneOf
-              ? `New tool family from ${cloneOf}`
-              : 'New tool family'
+              ? t('toolsRegistry.newToolFamilyFromCloneOf', { cloneOf })
+              : t('toolsRegistry.newToolFamily')
             : editing
-              ? `Edit ${form.name} ${form.version}`
-              : `Add a ${form.name} distribution or version`}
+              ? t('toolsRegistry.editNameVersion', { name: form.name, version: form.version })
+              : t('toolsRegistry.addANameDistributionOrVersion', { name: form.name })}
         </h3>
         <Button variant="ghost" size="sm" onClick={onCancel}>
-          Cancel
+          {t('common.cancel')}
         </Button>
       </div>
 
@@ -1091,9 +1189,8 @@ function ToolVersionForm({
         <div className="flex items-start gap-2 rounded-lg border border-blue-500/25 bg-blue-500/5 p-3">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
           <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Alternatives that provide the same capability belong in this tool family. For example,
-            add Amazon Corretto here as another Java JDK distribution, then publish it and make it
-            recommended. {PRESET_LABELS[form.preset]} settings are applied automatically.
+            {t('toolsRegistry.alternativesThatProvideTheSameCapabilityBelong')}{' '}
+            {PRESET_LABELS[form.preset]} {t('toolsRegistry.settingsAreAppliedAutomatically')}
           </p>
         </div>
       )}
@@ -1103,7 +1200,7 @@ function ToolVersionForm({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="tool-name" className="text-xs">
-                Name
+                {t('composer.name')}
               </Label>
               <Input
                 id="tool-name"
@@ -1115,7 +1212,7 @@ function ToolVersionForm({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="tool-publisher" className="text-xs">
-                Publisher
+                {t('toolsRegistry.publisher')}
               </Label>
               <Input
                 id="tool-publisher"
@@ -1127,7 +1224,7 @@ function ToolVersionForm({
             </div>
           </div>
           <Disclosure
-            title="Family details (optional)"
+            title={t('toolsRegistry.familyDetailsOptional')}
             defaultOpen={Boolean(cloneOf)}
             contentClassName="grid gap-3 sm:grid-cols-2"
           >
@@ -1139,14 +1236,14 @@ function ToolVersionForm({
                 id="tool-id"
                 value={form.toolId}
                 onChange={(event) => onChange({ ...form, toolId: event.target.value })}
-                placeholder="Generated from the name"
+                placeholder={t('toolsRegistry.generatedFromTheName')}
                 disabled={disabled}
                 className="font-mono"
               />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="tool-category" className="text-xs">
-                Category
+                {t('toolsRegistry.category')}
               </Label>
               <Select
                 value={form.category}
@@ -1157,15 +1254,15 @@ function ToolVersionForm({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="language-sdk">Language SDK</SelectItem>
-                  <SelectItem value="build-tool">Build tool</SelectItem>
+                  <SelectItem value="language-sdk">{t('toolsRegistry.languageSDK')}</SelectItem>
+                  <SelectItem value="build-tool">{t('toolsRegistry.buildTool')}</SelectItem>
                   <SelectItem value="cli">CLI</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="tool-description" className="text-xs">
-                Description
+                {t('common.description')}
               </Label>
               <Input
                 id="tool-description"
@@ -1183,7 +1280,7 @@ function ToolVersionForm({
           <>
             <div className="space-y-1.5">
               <Label htmlFor="tool-distribution" className="text-xs">
-                Distribution
+                {t('toolsRegistry.distribution')}
               </Label>
               <Input
                 id="tool-distribution"
@@ -1195,7 +1292,7 @@ function ToolVersionForm({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="tool-version-publisher" className="text-xs">
-                Publisher
+                {t('toolsRegistry.publisher')}
               </Label>
               <Input
                 id="tool-version-publisher"
@@ -1210,7 +1307,7 @@ function ToolVersionForm({
         {(creatingTool || editing) && (
           <div className="space-y-1.5">
             <Label htmlFor="tool-preset" className="text-xs">
-              Tool type
+              {t('toolsRegistry.toolType')}
             </Label>
             <Select
               value={form.preset}
@@ -1232,7 +1329,7 @@ function ToolVersionForm({
         )}
         <div className="space-y-1.5">
           <Label htmlFor="tool-version" className="text-xs">
-            Exact version
+            {t('toolsRegistry.exactVersion')}
           </Label>
           <Input
             id="tool-version"
@@ -1254,7 +1351,7 @@ function ToolVersionForm({
         {(x86_64Available || form.architecture === 'x86_64') && (
           <div className="space-y-1.5 sm:col-span-2">
             <Label htmlFor="tool-architecture" className="text-xs">
-              Architecture
+              {t('toolsRegistry.architecture')}
             </Label>
             <Select
               value={form.architecture}
@@ -1267,19 +1364,20 @@ function ToolVersionForm({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="arm64">arm64 (microVMs and arm64 Instances)</SelectItem>
-                <SelectItem value="x86_64">x86_64 (x86_64 Instances)</SelectItem>
+                <SelectItem value="arm64">
+                  {t('toolsRegistry.arm64MicroVMsAndArm64Instances')}
+                </SelectItem>
+                <SelectItem value="x86_64">{t('toolsRegistry.x8664X8664Instances')}</SelectItem>
               </SelectContent>
             </Select>
             <p className="text-[11px] text-muted-foreground">
-              Each architecture is a separate version with its own download, checksum, build, and
-              security review. Add the other architecture as another version of this tool.
+              {t('toolsRegistry.eachArchitectureIsASeparateVersionWith')}
             </p>
           </div>
         )}
         <div className="space-y-1.5 sm:col-span-2">
           <Label htmlFor="tool-source" className="text-xs">
-            {ARCHITECTURE_LABELS[form.architecture]} download URL
+            {ARCHITECTURE_LABELS[form.architecture]} {t('toolsRegistry.downloadURL2')}
           </Label>
           <Input
             id="tool-source"
@@ -1295,8 +1393,7 @@ function ToolVersionForm({
             className="font-mono text-xs"
           />
           <p className="text-[11px] text-muted-foreground">
-            Use the publisher's direct `.tar.gz` or `.zip` download. The platform stores the exact
-            file, builds it, and runs the checks automatically.
+            {t('toolsRegistry.useThePublisherSDirectTarGz')}
           </p>
         </div>
       </div>
@@ -1304,8 +1401,7 @@ function ToolVersionForm({
       <div className="flex items-start gap-2 rounded-lg border bg-muted/15 p-3">
         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          For standard Java, Go, Rust, Maven, Gradle, and .NET archives, these fields are normally
-          enough. Open Advanced options only when the archive layout or verification is unusual.
+          {t('toolsRegistry.forStandardJavaGoRustMavenGradle')}
         </p>
       </div>
 
@@ -1317,9 +1413,11 @@ function ToolVersionForm({
               className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
             >
               <span>
-                <span className="block text-xs font-semibold">Advanced options</span>
+                <span className="block text-xs font-semibold">
+                  {t('toolsRegistry.advancedOptions')}
+                </span>
                 <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                  Only for non-standard archives or custom runtime requirements.
+                  {t('toolsRegistry.onlyForNonStandardArchivesOrCustom')}
                 </span>
               </span>
               <ChevronDown
@@ -1333,7 +1431,7 @@ function ToolVersionForm({
           <CollapsibleContent>
             <div className="space-y-4 border-t p-4">
               <Disclosure
-                title="Publisher integrity details (optional)"
+                title={t('toolsRegistry.publisherIntegrityDetailsOptional')}
                 defaultOpen={Boolean(cloneOf)}
                 contentClassName="grid gap-3 sm:grid-cols-[140px_minmax(0,1fr)]"
               >
@@ -1347,7 +1445,7 @@ function ToolVersionForm({
                   }
                   disabled={disabled}
                 >
-                  <SelectTrigger aria-label="Checksum algorithm">
+                  <SelectTrigger aria-label={t('toolsRegistry.checksumAlgorithm')}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1356,15 +1454,15 @@ function ToolVersionForm({
                   </SelectContent>
                 </Select>
                 <Input
-                  aria-label="Publisher checksum"
+                  aria-label={t('toolsRegistry.publisherChecksum')}
                   value={form.publisherChecksum}
                   onChange={(event) => onChange({ ...form, publisherChecksum: event.target.value })}
-                  placeholder="Optional published digest"
+                  placeholder={t('toolsRegistry.optionalPublishedDigest')}
                   disabled={disabled}
                   className="font-mono text-xs"
                 />
                 <Input
-                  aria-label="Checksum evidence URL"
+                  aria-label={t('toolsRegistry.checksumEvidenceURL')}
                   value={form.publisherEvidenceUrl}
                   onChange={(event) =>
                     onChange({ ...form, publisherEvidenceUrl: event.target.value })
@@ -1374,22 +1472,22 @@ function ToolVersionForm({
                   className="font-mono text-xs sm:col-span-2"
                 />
                 <p className="text-[11px] text-muted-foreground sm:col-span-2">
-                  When both values are supplied and independently match, the version is marked
-                  Publisher verified. Otherwise it is still securely pinned to the platform-computed
-                  SHA-256.
+                  {t('toolsRegistry.whenBothValuesAreSuppliedAndIndependently')}
                 </p>
               </Disclosure>
 
               <div className="space-y-3 rounded border p-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-medium">Generated archive installation</p>
+                    <p className="text-xs font-medium">
+                      {t('toolsRegistry.generatedArchiveInstallation')}
+                    </p>
                     <p className="text-[11px] text-muted-foreground">
-                      Extract the verified archive without executing publisher code.
+                      {t('toolsRegistry.extractTheVerifiedArchiveWithoutExecutingPublisher')}
                     </p>
                   </div>
                   <Switch
-                    aria-label="Use custom installer"
+                    aria-label={t('toolsRegistry.useCustomInstaller')}
                     checked={form.installerMode === 'script'}
                     onCheckedChange={(checked) =>
                       onChange({ ...form, installerMode: checked ? 'script' : 'generated' })
@@ -1400,7 +1498,7 @@ function ToolVersionForm({
                 {form.installerMode === 'generated' ? (
                   <div className="max-w-40 space-y-1.5">
                     <Label htmlFor="tool-strip-components" className="text-xs">
-                      Root folders to remove
+                      {t('toolsRegistry.rootFoldersToRemove')}
                     </Label>
                     <Input
                       id="tool-strip-components"
@@ -1417,7 +1515,7 @@ function ToolVersionForm({
                 ) : (
                   <div className="space-y-1.5">
                     <Label htmlFor="tool-installer" className="text-xs">
-                      Sandboxed Bash installer
+                      {t('toolsRegistry.sandboxedBashInstaller')}
                     </Label>
                     <Textarea
                       id="tool-installer"
@@ -1430,22 +1528,20 @@ function ToolVersionForm({
                       className="min-h-40 font-mono text-xs"
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      Runs without AWS credentials, metadata access, host mounts, Docker access, or
-                      private network access. Public internet downloads are permitted and make the
-                      script non-reproducible; the resulting artifact digest remains immutable.
+                      {t('toolsRegistry.runsWithoutAWSCredentialsMetadataAccessHost')}
                     </p>
                   </div>
                 )}
               </div>
 
               <Disclosure
-                title="Executables, dependencies, and custom verification"
+                title={t('toolsRegistry.executablesDependenciesAndCustomVerification')}
                 defaultOpen={Boolean(cloneOf)}
                 contentClassName="grid gap-4 lg:grid-cols-2"
               >
                 <div className="space-y-1.5">
                   <Label htmlFor="tool-executables" className="text-xs">
-                    Exposed executables
+                    {t('toolsRegistry.exposedExecutables')}
                   </Label>
                   <Textarea
                     id="tool-executables"
@@ -1456,7 +1552,7 @@ function ToolVersionForm({
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-xs">Tool dependencies</Label>
+                  <Label className="text-xs">{t('toolsRegistry.toolDependencies')}</Label>
                   {tools.length ? (
                     <div className="flex flex-wrap gap-2">
                       {tools.map((tool) => (
@@ -1480,12 +1576,14 @@ function ToolVersionForm({
                       ))}
                     </div>
                   ) : (
-                    <p className="text-[11px] text-muted-foreground">No catalog dependencies</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {t('toolsRegistry.noCatalogDependencies')}
+                    </p>
                   )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="tool-apt" className="text-xs">
-                    Required apt packages
+                    {t('toolsRegistry.requiredAptPackages')}
                   </Label>
                   <Textarea
                     id="tool-apt"
@@ -1498,7 +1596,7 @@ function ToolVersionForm({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="tool-environment" className="text-xs">
-                    Environment variables
+                    {t('toolsRegistry.environmentVariables')}
                   </Label>
                   <Textarea
                     id="tool-environment"
@@ -1513,7 +1611,7 @@ function ToolVersionForm({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="tool-version-command" className="text-xs">
-                    Version command
+                    {t('toolsRegistry.versionCommand')}
                   </Label>
                   <Input
                     id="tool-version-command"
@@ -1525,7 +1623,7 @@ function ToolVersionForm({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="tool-version-output" className="text-xs">
-                    Expected output
+                    {t('toolsRegistry.expectedOutput')}
                   </Label>
                   <Input
                     id="tool-version-output"
@@ -1537,7 +1635,7 @@ function ToolVersionForm({
                 </div>
                 <div className="space-y-1.5 lg:col-span-2">
                   <Label htmlFor="tool-verifier" className="text-xs">
-                    Additional networkless verification
+                    {t('toolsRegistry.additionalNetworklessVerification')}
                   </Label>
                   <Textarea
                     id="tool-verifier"
@@ -1551,7 +1649,7 @@ function ToolVersionForm({
                 </div>
                 <div className="space-y-1.5 lg:col-span-2">
                   <div className="flex items-center justify-between gap-3">
-                    <Label className="text-xs">Verification fixture files</Label>
+                    <Label className="text-xs">{t('toolsRegistry.verificationFixtureFiles')}</Label>
                     <Button
                       type="button"
                       size="sm"
@@ -1565,7 +1663,7 @@ function ToolVersionForm({
                       }
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Add File
+                      {t('toolsRegistry.addFile')}
                     </Button>
                   </div>
                   {form.verificationFiles.length ? (
@@ -1574,7 +1672,9 @@ function ToolVersionForm({
                         <div key={index} className="space-y-2 p-3">
                           <div className="flex items-center gap-2">
                             <Input
-                              aria-label={`Verification file ${index + 1} path`}
+                              aria-label={t('toolsRegistry.verificationFileValuePath', {
+                                value: index + 1,
+                              })}
                               value={file.path}
                               onChange={(event) =>
                                 onChange({
@@ -1595,7 +1695,7 @@ function ToolVersionForm({
                               type="button"
                               size="icon"
                               variant="ghost"
-                              title="Remove fixture"
+                              title={t('toolsRegistry.removeFixture')}
                               disabled={disabled}
                               onClick={() =>
                                 onChange({
@@ -1610,7 +1710,9 @@ function ToolVersionForm({
                             </Button>
                           </div>
                           <Textarea
-                            aria-label={`Verification file ${index + 1} content`}
+                            aria-label={t('toolsRegistry.verificationFileValueContent', {
+                              value: index + 1,
+                            })}
                             value={file.content}
                             onChange={(event) =>
                               onChange({
@@ -1631,7 +1733,7 @@ function ToolVersionForm({
                     </div>
                   ) : (
                     <p className="text-[11px] text-muted-foreground">
-                      Optional text files mounted read-only for custom networkless verification.
+                      {t('toolsRegistry.optionalTextFilesMountedReadOnlyFor')}
                     </p>
                   )}
                 </div>
@@ -1644,7 +1746,7 @@ function ToolVersionForm({
       {issues.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
           <p className="text-xs font-medium text-amber-800 dark:text-amber-200">
-            Before starting the build
+            {t('toolsRegistry.beforeStartingTheBuild')}
           </p>
           <ul className="mt-1.5 space-y-1 text-[11px] text-amber-800/90 dark:text-amber-200/90">
             {issues.map((issue) => (
@@ -1664,13 +1766,14 @@ function ToolVersionForm({
         onClick={onSubmit}
       >
         {disabled ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Hammer />}
-        {editing ? 'Save and rebuild' : 'Create and start build'}
+        {editing ? t('toolsRegistry.saveAndRebuild') : t('toolsRegistry.createAndStartBuild')}
       </Button>
     </div>
   );
 }
 
 export function ToolsRegistry() {
+  const { t } = useTranslation();
   const [tools, setTools] = useState<ManagedTool[]>([]);
   const [selectedToolId, setSelectedToolId] = useState<string | null>(null);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
@@ -1718,7 +1821,9 @@ export function ToolsRegistry() {
   useEffect(() => {
     void load()
       .catch((reason) =>
-        setError(reason instanceof Error ? reason.message : 'Failed to load tools'),
+        setError(
+          reason instanceof Error ? reason.message : uiI18n.t('toolsRegistry.failedToLoadTools'),
+        ),
       )
       .finally(() => setLoading(false));
   }, [load]);
@@ -1810,7 +1915,7 @@ export function ToolsRegistry() {
         setCreatingTool(false);
         setCreatingVersion(true);
       }
-      if (!tool) throw new Error('Tool is unavailable');
+      if (!tool) throw new Error(t('toolsRegistry.toolIsUnavailable'));
       const definition = definitionFromForm(form, creatingTool);
       if (editingVersionId) {
         const current = tool.versions.find((version) => version.versionId === editingVersionId);
@@ -1849,13 +1954,19 @@ export function ToolsRegistry() {
     const critical = Number(counts.CRITICAL ?? 0);
     const high = Number(counts.HIGH ?? 0);
     setConfirmation({
-      title: scanUnsupported ? 'Continue without an automated package scan?' : 'Review findings?',
+      title: scanUnsupported
+        ? t('toolsRegistry.continueWithoutAnAutomatedPackageScan')
+        : t('toolsRegistry.reviewFindings'),
       description: scanUnsupported
-        ? `${scanUnavailableReason(version)} No package finding was checked. Continue only when you trust the publisher and download source.`
+        ? uiI18n.t('toolsRegistry.valueNoPackageFindingWasCheckedContinue', {
+            value: scanUnavailableReason(version),
+          })
         : version.scanFindings?.incomplete
-          ? `The scan has more findings than the platform reads. The part it read holds ${critical} Critical and ${high} High package findings, and the unread findings may include more. Review the complete findings in ECR first. Continuing records your review without a complete count and allows this version to be published.`
-          : `ECR found ${critical} Critical and ${high} High package findings. Continuing records your review and allows this version to be published.`,
-      actionLabel: scanUnsupported ? 'Continue after review' : 'Accept findings',
+          ? t('toolsRegistry.theScanHasMoreFindingsThanThe', { critical, high })
+          : t('toolsRegistry.ecrFoundCriticalCriticalAndHighHigh2', { critical, high }),
+      actionLabel: scanUnsupported
+        ? t('toolsRegistry.continueAfterReview')
+        : t('toolsRegistry.acceptFindings'),
       onConfirm: () =>
         void run('accept', async () => {
           try {
@@ -1879,32 +1990,54 @@ export function ToolsRegistry() {
   // when the version was checked: say what it found and when.
   const publishScanSummary = (version: ManagedToolVersion) => {
     const scan = version.scanFindings;
-    if (!scan) return 'No stored package scan result is available for this version.';
-    const accepted = version.securityFindingsAcceptedAt ? ', which an administrator accepted' : '';
+    if (!scan) return t('toolsRegistry.noStoredPackageScanResultIsAvailable');
+    const accepted = version.securityFindingsAcceptedAt
+      ? uiI18n.t('toolsRegistry.whichAnAdministratorAccepted')
+      : '';
     if (isScanUnavailable(version)) {
-      return `${scanUnavailableReason(version)} No package finding was checked${version.securityFindingsAcceptedAt ? '; an administrator continued without a scan' : ''}.`;
+      return uiI18n.t('toolsRegistry.valueNoPackageFindingWasCheckedValueNext', {
+        value: scanUnavailableReason(version),
+        valueNext: version.securityFindingsAcceptedAt
+          ? uiI18n.t('toolsRegistry.anAdministratorContinuedWithoutAScan')
+          : '',
+      });
     }
     const counts = scan.severityCounts ?? {};
     const checkedAt = Date.parse(scan.evaluatedAt ?? '');
-    const checkedOn = Number.isNaN(checkedAt) ? '' : ` on ${new Date(checkedAt).toLocaleString()}`;
-    return `The package scan${checkedOn} found ${scan.incomplete ? 'at least ' : ''}${Number(counts.CRITICAL ?? 0)} Critical and ${Number(counts.HIGH ?? 0)} High findings${accepted}.`;
+    const checkedOn = Number.isNaN(checkedAt)
+      ? ''
+      : uiI18n.t('toolsRegistry.onValue', { value: new Date(checkedAt).toLocaleString() });
+    return uiI18n.t('toolsRegistry.thePackageScanCheckedOnFoundValueValueNext', {
+      checkedOn,
+      value: scan.incomplete ? uiI18n.t('toolsRegistry.atLeast') : '',
+      valueNext: Number(counts.CRITICAL ?? 0),
+      valueNextNext: Number(counts.HIGH ?? 0),
+      accepted,
+    });
   };
 
   const requestPublish = (tool: ManagedTool, version: ManagedToolVersion) =>
     setConfirmation({
-      title: `Publish ${tool.name} ${version.definition.version}?`,
-      description: `${publishScanSummary(version)} The scan is not checked again before publishing, and a published version cannot be unpublished.`,
-      actionLabel: 'Publish',
+      title: t('toolsRegistry.publishNameVersion', {
+        name: tool.name,
+        version: version.definition.version,
+      }),
+      description: uiI18n.t('toolsRegistry.valueTheScanIsNotCheckedAgain', {
+        value: publishScanSummary(version),
+      }),
+      actionLabel: t('toolsRegistry.publish'),
       onConfirm: () =>
         void run('publish', () => toolsService.publish(tool.toolId, version.versionId)),
     });
 
   const requestRebuild = (tool: ManagedTool, version: ManagedToolVersion) =>
     setConfirmation({
-      title: `Rebuild ${tool.name} ${version.definition.version}?`,
-      description:
-        'The version is built and scanned again from the same definition, and the current acceptance is discarded. If the new scan finds Critical or High findings, can only be partly read, or ECR cannot scan the new image, the version waits for review again; otherwise it returns to Ready.',
-      actionLabel: 'Rebuild and re-check',
+      title: t('toolsRegistry.rebuildNameVersion', {
+        name: tool.name,
+        version: version.definition.version,
+      }),
+      description: t('toolsRegistry.theVersionIsBuiltAndScannedAgain'),
+      actionLabel: t('toolsRegistry.rebuildAndReCheck'),
       onConfirm: () => void run('retry', () => toolsService.retry(tool.toolId, version.versionId)),
     });
 
@@ -1918,11 +2051,27 @@ export function ToolsRegistry() {
     const currentName =
       current?.definition.distribution ?? current?.definition.publisher ?? tool.publisher;
     setConfirmation({
-      title: current ? `Replace ${currentName} as recommended?` : `Recommend ${candidateName}?`,
+      title: current
+        ? t('toolsRegistry.replaceCurrentNameAsRecommended', { currentName })
+        : t('toolsRegistry.recommendCandidateName', { candidateName }),
       description: current
-        ? `${candidateName} ${version.definition.version} will replace ${currentName} ${current.definition.version} as the ${architecture === 'x86_64' ? 'x86_64 ' : ''}default for ${tool.name}. Existing environments remain unchanged until an administrator creates a new revision.`
-        : `${candidateName} ${version.definition.version} will become the ${architecture === 'x86_64' ? 'x86_64 ' : ''}default version offered for ${tool.name}.`,
-      actionLabel: current ? 'Replace recommendation' : 'Make recommended',
+        ? uiI18n.t('toolsRegistry.candidatenameVersionWillReplaceCurrentNameVersionNextAs', {
+            candidateName,
+            version: version.definition.version,
+            currentName,
+            versionNext: current.definition.version,
+            value: architecture === 'x86_64' ? 'x86_64 ' : '',
+            name: tool.name,
+          })
+        : uiI18n.t('toolsRegistry.candidatenameVersionWillBecomeTheValueDefault', {
+            candidateName,
+            version: version.definition.version,
+            value: architecture === 'x86_64' ? 'x86_64 ' : '',
+            name: tool.name,
+          }),
+      actionLabel: current
+        ? t('toolsRegistry.replaceRecommendation')
+        : t('toolsRegistry.makeRecommended'),
       onConfirm: () =>
         void run('recommend', () => toolsService.recommend(tool.toolId, version.versionId)),
     });
@@ -1932,8 +2081,8 @@ export function ToolsRegistry() {
     <>
       <SettingsCard
         icon={<Wrench />}
-        title="Tool Catalog"
-        description="Add a distribution, let the platform build and check it, then publish it for environments."
+        title={t('toolsRegistry.toolCatalog')}
+        description={t('toolsRegistry.addADistributionLetThePlatformBuild')}
         headerAction={
           <Button
             size="sm"
@@ -1949,7 +2098,7 @@ export function ToolsRegistry() {
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            New tool family
+            {t('toolsRegistry.newToolFamily')}
           </Button>
         }
       >
@@ -1965,22 +2114,25 @@ export function ToolsRegistry() {
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
                   <Input
-                    aria-label="Search tools"
+                    aria-label={t('toolsRegistry.searchTools')}
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search tools"
+                    placeholder={t('toolsRegistry.searchTools')}
                     className="h-9 bg-background pl-8 text-xs"
                   />
                 </div>
                 <Select value={filter} onValueChange={(value) => setFilter(value as ToolFilter)}>
-                  <SelectTrigger aria-label="Filter tools" className="h-8 bg-background text-xs">
+                  <SelectTrigger
+                    aria-label={t('toolsRegistry.filterTools')}
+                    className="h-8 bg-background text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All tools</SelectItem>
-                    <SelectItem value="attention">Needs attention</SelectItem>
-                    <SelectItem value="progress">In progress</SelectItem>
-                    <SelectItem value="published">Published</SelectItem>
+                    <SelectItem value="all">{t('toolsRegistry.allTools')}</SelectItem>
+                    <SelectItem value="attention">{t('status.attention')}</SelectItem>
+                    <SelectItem value="progress">{t('environmentRegistry.inProgress')}</SelectItem>
+                    <SelectItem value="published">{t('environmentRegistry.published')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1990,10 +2142,10 @@ export function ToolsRegistry() {
                   <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
                     <div className="flex items-center gap-2">
                       <Plus className="h-3.5 w-3.5 text-primary" />
-                      <span className="text-xs font-semibold">New tool</span>
+                      <span className="text-xs font-semibold">{t('toolsRegistry.newTool')}</span>
                     </div>
                     <p className="mt-1 text-[10px] text-muted-foreground">
-                      Unsaved family and first version
+                      {t('toolsRegistry.unsavedFamilyAndFirstVersion')}
                     </p>
                   </div>
                 )}
@@ -2035,7 +2187,7 @@ export function ToolsRegistry() {
                             variant="outline"
                             className="shrink-0 bg-muted/50 px-1.5 py-0 text-[10px] text-muted-foreground"
                           >
-                            Not created
+                            {t('toolsRegistry.notCreated')}
                           </Badge>
                         )}
                       </span>
@@ -2052,7 +2204,7 @@ export function ToolsRegistry() {
                 })}
                 {filteredTools.length === 0 && (
                   <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-                    No tools match this view.
+                    {t('toolsRegistry.noToolsMatchThisView')}
                   </div>
                 )}
               </div>
@@ -2086,10 +2238,12 @@ export function ToolsRegistry() {
                     <div>
                       <div className="flex items-center gap-2">
                         <h3 className="text-sm font-semibold">{selectedTool.name}</h3>
-                        {selectedTool.system && <Badge variant="secondary">Platform</Badge>}
+                        {selectedTool.system && (
+                          <Badge variant="secondary">{t('toolsRegistry.platform')}</Badge>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Versions and distributions for this capability.
+                        {t('toolsRegistry.versionsAndDistributionsForThisCapability')}
                       </p>
                     </div>
                     <Button
@@ -2105,7 +2259,7 @@ export function ToolsRegistry() {
                       }}
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Add distribution or version
+                      {t('toolsRegistry.addDistributionOrVersion')}
                     </Button>
                   </div>
 
@@ -2117,7 +2271,7 @@ export function ToolsRegistry() {
                           onValueChange={setSelectedVersionId}
                         >
                           <SelectTrigger
-                            aria-label="Tool version"
+                            aria-label={t('toolsRegistry.toolVersion')}
                             className="h-8 w-72 font-mono text-xs"
                           >
                             <SelectValue />
@@ -2147,15 +2301,15 @@ export function ToolsRegistry() {
                         {selectedVersion && isRecommended(selectedTool, selectedVersion) && (
                           <Badge variant="outline" className="gap-1 text-[10px]">
                             <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                            Recommended
+                            {t('toolsRegistry.recommended')}
                           </Badge>
                         )}
                         <Button
                           size="icon"
                           variant="ghost"
                           className="h-8 w-8"
-                          title="Refresh"
-                          aria-label="Refresh tool status"
+                          title={t('common.refresh')}
+                          aria-label={t('toolsRegistry.refreshToolStatus')}
                           disabled={Boolean(busy)}
                           onClick={() => void load(selectedTool.toolId)}
                         >
@@ -2193,7 +2347,7 @@ export function ToolsRegistry() {
                                 }}
                               >
                                 <Plus className="h-3.5 w-3.5" />
-                                Add x86_64 build
+                                {t('toolsRegistry.addX8664Build')}
                               </Button>
                             )}
                           {selectedVersion && (
@@ -2201,7 +2355,7 @@ export function ToolsRegistry() {
                               size="sm"
                               variant="outline"
                               disabled={Boolean(busy)}
-                              title="Start a new tool family from this version's definition"
+                              title={t('toolsRegistry.startANewToolFamilyFromThis')}
                               onClick={() => {
                                 setCreatingTool(true);
                                 setCreatingVersion(false);
@@ -2214,7 +2368,7 @@ export function ToolsRegistry() {
                               }}
                             >
                               <Copy className="h-3.5 w-3.5" />
-                              Clone as new tool
+                              {t('toolsRegistry.cloneAsNewTool')}
                             </Button>
                           )}
                           {selectedVersion &&
@@ -2230,7 +2384,7 @@ export function ToolsRegistry() {
                                 }}
                               >
                                 <Pencil className="h-3.5 w-3.5" />
-                                Edit
+                                {t('toolsRegistry.edit')}
                               </Button>
                             )}
                           {selectedVersion?.status === 'DRAFT' && (
@@ -2247,7 +2401,7 @@ export function ToolsRegistry() {
                               }
                             >
                               <Hammer className="h-3.5 w-3.5" />
-                              Build
+                              {t('toolsRegistry.build')}
                             </Button>
                           )}
                           {selectedVersion?.status === 'FAILED' && (
@@ -2264,7 +2418,7 @@ export function ToolsRegistry() {
                               }
                             >
                               <RefreshCw className="h-3.5 w-3.5" />
-                              Retry
+                              {t('common.retry')}
                             </Button>
                           )}
                           {selectedVersion?.status === 'SECURITY_REVIEW' &&
@@ -2282,7 +2436,7 @@ export function ToolsRegistry() {
                                 }
                               >
                                 <RefreshCw className="h-3.5 w-3.5" />
-                                Rebuild
+                                {t('toolsRegistry.rebuild')}
                               </Button>
                             )}
                           {selectedVersion?.status === 'SECURITY_REVIEW' && (
@@ -2298,8 +2452,8 @@ export function ToolsRegistry() {
                                 <ShieldQuestion className="h-3.5 w-3.5" />
                               )}
                               {isScanUnavailable(selectedVersion)
-                                ? 'Continue without scan'
-                                : 'Review package findings'}
+                                ? t('toolsRegistry.continueWithoutScan')
+                                : t('toolsRegistry.reviewPackageFindings')}
                             </Button>
                           )}
                           {selectedVersion?.status === 'READY' && (
@@ -2310,7 +2464,7 @@ export function ToolsRegistry() {
                               onClick={() => requestRebuild(selectedTool, selectedVersion)}
                             >
                               <RefreshCw className="h-3.5 w-3.5" />
-                              Rebuild and re-check
+                              {t('toolsRegistry.rebuildAndReCheck')}
                             </Button>
                           )}
                           {selectedVersion?.status === 'READY' && (
@@ -2320,7 +2474,7 @@ export function ToolsRegistry() {
                               onClick={() => requestPublish(selectedTool, selectedVersion)}
                             >
                               <Rocket className="h-3.5 w-3.5" />
-                              Publish
+                              {t('toolsRegistry.publish')}
                             </Button>
                           )}
                           {selectedVersion?.status === 'PUBLISHED' &&
@@ -2336,8 +2490,8 @@ export function ToolsRegistry() {
                                   selectedTool,
                                   toolVersionArchitecture(selectedVersion),
                                 )
-                                  ? 'Replace recommendation'
-                                  : 'Make recommended'}
+                                  ? t('toolsRegistry.replaceRecommendation')
+                                  : t('toolsRegistry.makeRecommended')}
                               </Button>
                             )}
                         </div>
@@ -2346,14 +2500,14 @@ export function ToolsRegistry() {
                         selectedVersion &&
                         ['DRAFT', 'FAILED', 'READY'].includes(selectedVersion.status) && (
                           <div className="border-l-2 border-amber-500/60 pl-3 text-xs text-amber-700 dark:text-amber-300">
-                            Publish and recommend{' '}
+                            {t('toolsRegistry.publishAndRecommend')}{' '}
                             {missingDependencies
                               .map(
                                 (toolId) =>
                                   tools.find((tool) => tool.toolId === toolId)?.name ?? toolId,
                               )
                               .join(', ')}{' '}
-                            before building this version.
+                            {t('toolsRegistry.beforeBuildingThisVersion')}
                           </div>
                         )}
                       {selectedVersion && (
@@ -2372,14 +2526,14 @@ export function ToolsRegistry() {
                     </>
                   ) : (
                     <div className="border-l-2 border-muted pl-3 text-xs text-muted-foreground">
-                      No versions have been added.
+                      {t('toolsRegistry.noVersionsHaveBeenAdded')}
                     </div>
                   )}
                 </>
               ) : (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <CircleCheck className="h-4 w-4" />
-                  Add a tool family to begin.
+                  {t('toolsRegistry.addAToolFamilyToBegin')}
                 </div>
               )}
               {error && (
@@ -2404,7 +2558,7 @@ export function ToolsRegistry() {
             <AlertDialogDescription>{confirmation?.description}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
                 const action = confirmation?.onConfirm;

@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // The single status registry: every status word, tone, icon and help sentence
 // the UI shows comes from here, so one backend value reads the same on every
 // surface (sidebar, Spaces, Space, Overview, Work, Observability, settings).
@@ -94,310 +95,502 @@ type Registry = { [K in StatusKind]: Record<StatusKeyMap[K], StatusEntry> };
 export const STATUS_REGISTRY: Registry = {
   intent: {
     DRAFT: {
-      label: 'Draft',
+      get label() {
+        return uiI18n.t('status.draft');
+      },
       tone: 'neutral',
       icon: PencilLine,
-      help: 'The intent is being prepared and has not started.',
+      get help() {
+        return uiI18n.t('status.draftHelp');
+      },
     },
     CREATED: {
-      label: 'Starting',
+      get label() {
+        return uiI18n.t('status.starting');
+      },
       tone: 'info',
       icon: Hourglass,
-      help: 'The run was requested and is waiting to be picked up.',
+      get help() {
+        return uiI18n.t('status.startingHelp');
+      },
     },
     RUNNING: {
-      label: 'Running',
+      get label() {
+        return uiI18n.t('status.running');
+      },
       tone: 'running',
       icon: LoaderCircle,
-      help: 'An agent is working on the current stage.',
+      get help() {
+        return uiI18n.t('status.runningHelp');
+      },
       live: true,
     },
     WAITING: {
-      label: 'Waiting for input',
+      get label() {
+        return uiI18n.t('status.input');
+      },
       tone: 'waiting',
       icon: MessageCircleQuestion,
-      help: 'The run is paused until someone answers a question or approves a stage.',
+      get help() {
+        return uiI18n.t('status.inputHelp');
+      },
     },
     SUCCEEDED: {
-      label: 'Completed',
+      get label() {
+        return uiI18n.t('work.completed');
+      },
       tone: 'success',
       icon: CircleCheck,
-      help: 'Every stage in this run finished.',
+      get help() {
+        return uiI18n.t('status.completedHelp');
+      },
     },
     FAILED: {
-      label: 'Failed',
+      get label() {
+        return uiI18n.t('work.failed');
+      },
       tone: 'danger',
       icon: CircleX,
-      help: 'The run stopped because a stage or the platform reported an error.',
+      get help() {
+        return uiI18n.t('status.failedHelp');
+      },
     },
     CANCELLED: {
-      label: 'Cancelled',
+      get label() {
+        return uiI18n.t('work.cancelled');
+      },
       tone: 'neutral',
       icon: Ban,
-      help: 'Someone stopped this run before it finished.',
+      get help() {
+        return uiI18n.t('status.cancelledHelp');
+      },
     },
   },
   stage: {
     PENDING: {
-      label: 'Not started',
+      get label() {
+        return uiI18n.t('status.notStarted');
+      },
       tone: 'neutral',
       icon: CircleDashed,
-      help: 'This stage runs after the stages before it finish.',
+      get help() {
+        return uiI18n.t('status.notStartedHelp');
+      },
     },
     RUNNING: {
-      label: 'Running',
+      get label() {
+        return uiI18n.t('status.running');
+      },
       tone: 'running',
       icon: LoaderCircle,
-      help: 'An agent is working on this stage.',
+      get help() {
+        return uiI18n.t('status.stageRunning');
+      },
       live: true,
     },
     WAITING_FOR_HUMAN: {
-      label: 'Waiting for input',
+      get label() {
+        return uiI18n.t('status.input');
+      },
       tone: 'waiting',
       icon: MessageCircleQuestion,
-      help: 'This stage is paused until someone answers or approves.',
+      get help() {
+        return uiI18n.t('status.stageInput');
+      },
     },
     SUCCEEDED: {
-      label: 'Completed',
+      get label() {
+        return uiI18n.t('work.completed');
+      },
       tone: 'success',
       icon: CircleCheck,
-      help: 'This stage finished.',
+      get help() {
+        return uiI18n.t('status.stageComplete');
+      },
     },
     FAILED: {
-      label: 'Failed',
+      get label() {
+        return uiI18n.t('work.failed');
+      },
       tone: 'danger',
       icon: CircleX,
-      help: 'This stage reported an error and the run stopped here.',
+      get help() {
+        return uiI18n.t('status.stageFailed');
+      },
     },
     SKIPPED: {
-      label: 'Skipped',
+      get label() {
+        return uiI18n.t('status.skipped');
+      },
       tone: 'neutral',
       icon: CircleSlash,
-      help: 'This stage was not needed for this run.',
+      get help() {
+        return uiI18n.t('status.skippedHelp');
+      },
     },
     TIMED_OUT: {
-      label: 'Timed out',
+      get label() {
+        return uiI18n.t('status.timedOut');
+      },
       tone: 'warning',
       icon: Clock,
-      help: 'The agent stopped because it ran past its time limit.',
+      get help() {
+        return uiI18n.t('status.timedOutHelp');
+      },
     },
   },
   gate: {
     pending: {
-      label: 'Waiting for answer',
+      get label() {
+        return uiI18n.t('status.answer');
+      },
       tone: 'waiting',
       icon: MessageCircleQuestion,
-      help: 'Someone needs to answer before the run continues.',
+      get help() {
+        return uiI18n.t('status.answerHelp');
+      },
     },
     answered: {
-      label: 'Answered',
+      get label() {
+        return uiI18n.t('status.answered');
+      },
       tone: 'success',
       icon: CircleCheck,
-      help: 'The answer was recorded and handed back to the run.',
+      get help() {
+        return uiI18n.t('status.answeredHelp');
+      },
     },
     approved: {
-      label: 'Approved',
+      get label() {
+        return uiI18n.t('status.approved');
+      },
       tone: 'success',
       icon: CircleCheck,
-      help: 'The stage output was approved.',
+      get help() {
+        return uiI18n.t('status.approvedHelp');
+      },
     },
     rejected: {
-      label: 'Changes requested',
+      get label() {
+        return uiI18n.t('status.changes');
+      },
       tone: 'warning',
       icon: Undo2,
-      help: 'A reviewer asked for changes to the stage output.',
+      get help() {
+        return uiI18n.t('status.changesHelp');
+      },
     },
     superseded: {
-      label: 'Withdrawn',
+      get label() {
+        return uiI18n.t('status.withdrawn');
+      },
       tone: 'neutral',
       icon: CircleMinus,
-      help: 'The question was closed unanswered because the run was cancelled or rewound.',
+      get help() {
+        return uiI18n.t('status.withdrawnHelp');
+      },
     },
     resume_required: {
-      label: 'Needs resume',
+      get label() {
+        return uiI18n.t('status.resume');
+      },
       tone: 'warning',
       icon: CirclePause,
-      help: 'The answer was saved, but the run did not pick it up and must be resumed.',
+      get help() {
+        return uiI18n.t('status.resumeHelp');
+      },
     },
   },
   unit: {
     PENDING: {
-      label: 'Pending',
+      get label() {
+        return uiI18n.t('status.pending');
+      },
       tone: 'neutral',
       icon: CircleDashed,
-      help: 'This unit waits for the units it depends on.',
+      get help() {
+        return uiI18n.t('status.pendingHelp');
+      },
     },
     READY: {
-      label: 'Ready',
+      get label() {
+        return uiI18n.t('status.ready');
+      },
       tone: 'info',
       icon: Clock,
-      help: 'Dependencies are done; this unit starts when a slot is free.',
+      get help() {
+        return uiI18n.t('status.readyHelp');
+      },
     },
     RUNNING: {
-      label: 'Building',
+      get label() {
+        return uiI18n.t('status.building');
+      },
       tone: 'running',
       icon: LoaderCircle,
-      help: 'An agent is building this unit.',
+      get help() {
+        return uiI18n.t('status.buildingHelp');
+      },
       live: true,
     },
     PR_DRAFT: {
-      label: 'Draft review',
+      get label() {
+        return uiI18n.t('status.draftReview');
+      },
       tone: 'info',
       icon: GitPullRequestDraft,
-      help: 'A draft pull request is open for this unit.',
+      get help() {
+        return uiI18n.t('status.draftReviewHelp');
+      },
     },
     RECONCILING: {
-      label: 'Reconciling',
+      get label() {
+        return uiI18n.t('status.reconciling');
+      },
       tone: 'running',
       icon: RefreshCw,
-      help: 'The unit branch is being brought up to date with the intent branch.',
+      get help() {
+        return uiI18n.t('status.reconcilingHelp');
+      },
       live: true,
     },
     PR_READY: {
-      label: 'Ready to merge',
+      get label() {
+        return uiI18n.t('status.mergeReady');
+      },
       tone: 'info',
       icon: GitMerge,
-      help: 'The pull request is ready to be integrated.',
+      get help() {
+        return uiI18n.t('status.mergeReadyHelp');
+      },
     },
     ADDRESSING_FEEDBACK: {
-      label: 'Fixing feedback',
+      get label() {
+        return uiI18n.t('status.fixing');
+      },
       tone: 'running',
       icon: Wrench,
-      help: 'An agent is addressing review comments on this unit.',
+      get help() {
+        return uiI18n.t('status.fixingHelp');
+      },
       live: true,
     },
     MERGING: {
-      label: 'Merging',
+      get label() {
+        return uiI18n.t('status.merging');
+      },
       tone: 'running',
       icon: GitMerge,
-      help: 'The unit is being merged into the intent branch.',
+      get help() {
+        return uiI18n.t('status.mergingHelp');
+      },
       live: true,
     },
     MERGED: {
-      label: 'Integrated',
+      get label() {
+        return uiI18n.t('status.integrated');
+      },
       tone: 'success',
       icon: CircleCheck,
-      help: 'The unit is merged into the intent branch.',
+      get help() {
+        return uiI18n.t('status.integratedHelp');
+      },
     },
     FAILED: {
-      label: 'Failed',
+      get label() {
+        return uiI18n.t('work.failed');
+      },
       tone: 'danger',
       icon: CircleX,
-      help: 'The unit could not be built or merged.',
+      get help() {
+        return uiI18n.t('status.unitError');
+      },
     },
     BLOCKED: {
-      label: 'Blocked',
+      get label() {
+        return uiI18n.t('status.blocked');
+      },
       tone: 'warning',
       icon: CircleMinus,
-      help: 'A unit this one depends on did not finish.',
+      get help() {
+        return uiI18n.t('status.blockedHelp');
+      },
     },
     WAITING_INPUT: {
-      label: 'Waiting for input',
+      get label() {
+        return uiI18n.t('status.input');
+      },
       tone: 'waiting',
       icon: MessageCircleQuestion,
-      help: 'This unit is paused until someone answers or approves.',
+      get help() {
+        return uiI18n.t('status.unitInput');
+      },
     },
     NEEDS_RECOVERY: {
-      label: 'Needs recovery',
+      get label() {
+        return uiI18n.t('status.recovery');
+      },
       tone: 'warning',
       icon: TriangleAlert,
-      help: 'This unit stopped and needs someone to decide how to continue.',
+      get help() {
+        return uiI18n.t('status.recoveryHelp');
+      },
     },
   },
   connection: {
     idle: {
-      label: 'Live updates off',
+      get label() {
+        return uiI18n.t('status.off');
+      },
       tone: 'neutral',
       icon: WifiOff,
-      help: 'This page is not subscribed to live updates.',
+      get help() {
+        return uiI18n.t('status.offHelp');
+      },
     },
     connecting: {
-      label: 'Connecting',
+      get label() {
+        return uiI18n.t('status.connecting');
+      },
       tone: 'info',
       icon: LoaderCircle,
-      help: 'Connecting to live updates.',
+      get help() {
+        return uiI18n.t('status.connectingHelp');
+      },
     },
     connected: {
-      label: 'Live updates',
+      get label() {
+        return uiI18n.t('status.live');
+      },
       tone: 'success',
       icon: Wifi,
-      help: 'Changes from agents and teammates appear as they happen.',
+      get help() {
+        return uiI18n.t('status.liveHelp');
+      },
     },
     disconnected: {
-      label: 'Live updates paused',
+      get label() {
+        return uiI18n.t('status.paused');
+      },
       tone: 'warning',
       icon: WifiOff,
-      help: 'The live connection dropped; reconnecting automatically.',
+      get help() {
+        return uiI18n.t('status.pausedHelp');
+      },
     },
     error: {
-      label: 'Live updates unavailable',
+      get label() {
+        return uiI18n.t('status.unavailable');
+      },
       tone: 'danger',
       icon: WifiOff,
-      help: 'The live connection failed; reload the page if this persists.',
+      get help() {
+        return uiI18n.t('status.unavailableHelp');
+      },
     },
   },
   config: {
     configured: {
-      label: 'Configured',
+      get label() {
+        return uiI18n.t('status.configured');
+      },
       tone: 'success',
       icon: CircleCheck,
-      help: 'This setting is in place and ready to use.',
+      get help() {
+        return uiI18n.t('status.configuredHelp');
+      },
     },
     incomplete: {
-      label: 'Setup incomplete',
+      get label() {
+        return uiI18n.t('status.incomplete');
+      },
       tone: 'warning',
       icon: Settings,
-      help: 'Some required values are still missing.',
+      get help() {
+        return uiI18n.t('status.incompleteHelp');
+      },
     },
     error: {
-      label: 'Needs attention',
+      get label() {
+        return uiI18n.t('status.attention');
+      },
       tone: 'danger',
       icon: CircleAlert,
-      help: 'The saved configuration does not work and needs to be fixed.',
+      get help() {
+        return uiI18n.t('status.attentionHelp');
+      },
     },
     none: {
-      label: 'Not configured',
+      get label() {
+        return uiI18n.t('status.missing');
+      },
       tone: 'neutral',
       icon: CircleDashed,
-      help: 'Nothing is set up here yet.',
+      get help() {
+        return uiI18n.t('status.missingHelp');
+      },
     },
     unknown: {
-      label: 'Status unavailable',
+      get label() {
+        return uiI18n.t('status.unavailableStatus');
+      },
       tone: 'warning',
       icon: CircleHelp,
-      help: 'The current status could not be loaded; try again.',
+      get help() {
+        return uiI18n.t('status.statusHelp');
+      },
     },
   },
   sensor: {
     passed: {
-      label: 'Passed',
+      get label() {
+        return uiI18n.t('status.passed');
+      },
       tone: 'success',
       icon: CircleCheck,
-      help: 'The automated check ran and found no problem.',
+      get help() {
+        return uiI18n.t('status.passedHelp');
+      },
     },
     advisory: {
-      label: 'Advisory finding',
+      get label() {
+        return uiI18n.t('status.advisory');
+      },
       tone: 'neutral',
       icon: CircleAlert,
-      help: 'The check found something worth reviewing, but it does not block the run.',
+      get help() {
+        return uiI18n.t('status.advisoryHelp');
+      },
     },
     inconclusive: {
-      label: 'Inconclusive',
+      get label() {
+        return uiI18n.t('status.inconclusive');
+      },
       tone: 'neutral',
       icon: CircleHelp,
-      help: 'The check ran but could not reach a verdict; it does not block the run.',
+      get help() {
+        return uiI18n.t('status.inconclusiveHelp');
+      },
     },
     not_run: {
-      label: 'Not run',
+      get label() {
+        return uiI18n.t('status.notRun');
+      },
       tone: 'neutral',
       icon: CircleMinus,
-      help: 'The check could not run; it does not block the run.',
+      get help() {
+        return uiI18n.t('status.notRunHelp');
+      },
     },
     blocking: {
-      label: 'Blocking',
+      get label() {
+        return uiI18n.t('status.blocking');
+      },
       tone: 'danger',
       icon: CircleX,
-      help: 'A required check failed and the run is held until it is resolved.',
+      get help() {
+        return uiI18n.t('status.blockingHelp');
+      },
     },
   },
 };
@@ -415,7 +608,7 @@ export const TONE_CLASSES: Record<StatusTone, { pill: string; text: string }> = 
 
 function humanize(raw: string): string {
   const words = raw.replace(/[_-]+/g, ' ').trim().toLowerCase();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Unknown';
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : uiI18n.t('common.unknown');
 }
 
 /** Registry lookup; an unknown value degrades to a neutral, humanized entry. */
@@ -426,7 +619,9 @@ export function getStatus<K extends StatusKind>(kind: K, key: string): StatusEnt
     label: humanize(key),
     tone: 'neutral',
     icon: CircleHelp,
-    help: 'This status is not recognised by this version of the app.',
+    get help() {
+      return uiI18n.t('status.unknownHelp');
+    },
   };
 }
 
@@ -469,7 +664,8 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+const plural = (count: number, unit: 'year' | 'month' | 'day') =>
+  uiI18n.t(`counts.${unit}`, { count });
 
 /**
  * Elapsed time as a short phrase: "2 min", "3 h", "108 days". `coarse` rolls
@@ -485,19 +681,20 @@ export function ageLabel(
   const start = parseMs(since);
   if (start === null) return '';
   const diff = toMs(now) - start;
-  if (diff < MINUTE) return compact ? '<1 min' : 'under 1 min';
-  if (diff < HOUR) return `${Math.floor(diff / MINUTE)} min`;
-  if (diff < DAY) return `${Math.floor(diff / HOUR)} h`;
+  if (diff < MINUTE)
+    return compact ? uiI18n.t('status.compactMinute') : uiI18n.t('status.underMinute');
+  if (diff < HOUR) return uiI18n.t('status.minutes', { value: Math.floor(diff / MINUTE) });
+  if (diff < DAY) return uiI18n.t('status.hours', { value: Math.floor(diff / HOUR) });
   const days = Math.floor(diff / DAY);
   if (coarse && days >= 365) {
     const years = Math.floor(days / 365);
-    return compact ? `${years} y` : plural(years, 'year');
+    return compact ? uiI18n.t('status.years', { years }) : plural(years, 'year');
   }
   if (coarse && days >= 60) {
     const months = Math.floor(days / 30);
-    return compact ? `${months} mo` : plural(months, 'month');
+    return compact ? uiI18n.t('status.months', { months }) : plural(months, 'month');
   }
-  return compact ? `${days} d` : plural(days, 'day');
+  return compact ? uiI18n.t('status.days', { days }) : plural(days, 'day');
 }
 
 // ── Derivations ──────────────────────────────────────────────────────────────
@@ -617,8 +814,6 @@ export function statusFromDetail(
   });
 }
 
-const STALLED_LABEL = 'Stalled';
-
 const TERMINAL_INTENT_STATUSES: ReadonlySet<string> = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED']);
 
 /** Statuses that ended: their age is a point in time ("ago"), never a duration. */
@@ -662,11 +857,11 @@ export function intentStatusLabel(
   });
 }
 
-const COMPACT_LABELS: Partial<Record<string, string>> = {
-  'intent:WAITING': 'Waiting',
-  'stage:WAITING_FOR_HUMAN': 'Waiting',
-  'unit:WAITING_INPUT': 'Waiting',
-};
+const COMPACT_WAITING = new Set([
+  'intent:WAITING',
+  'stage:WAITING_FOR_HUMAN',
+  'unit:WAITING_INPUT',
+]);
 
 /** Pill text for any status kind; see `intentStatusLabel`. */
 export function statusLabel<K extends StatusKind>(
@@ -681,12 +876,20 @@ export function statusLabel<K extends StatusKind>(
 ): string {
   const age = since ? ageLabel(since, now, { coarse: stalled, compact }) : '';
   if (stalled) {
-    if (!age) return STALLED_LABEL;
-    return compact ? `${STALLED_LABEL} · ${age}` : `${STALLED_LABEL} · no activity for ${age}`;
+    const stalledLabel = uiI18n.t('work.stalled');
+    if (!age) return stalledLabel;
+    return compact
+      ? `${stalledLabel} · ${age}`
+      : uiI18n.t('status.inactive', { label: stalledLabel, age });
   }
-  const label = (compact && COMPACT_LABELS[`${kind}:${status}`]) || getStatus(kind, status).label;
+  const label =
+    compact && COMPACT_WAITING.has(`${kind}:${status}`)
+      ? uiI18n.t('status.waiting')
+      : getStatus(kind, status).label;
   if (!age) return label;
-  return TERMINAL_STATUSES[kind]?.has(status) ? `${label} ${age} ago` : `${label} · ${age}`;
+  return TERMINAL_STATUSES[kind]?.has(status)
+    ? uiI18n.t('status.ago', { label, age })
+    : `${label} · ${age}`;
 }
 
 /**

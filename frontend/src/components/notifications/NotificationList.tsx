@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // The list of the signed-in person's notifications, shared by the panel under
 // the bell and the Notifications page: both read the same cached list and
 // count, so an entry marked read in one is read in the other.
@@ -31,6 +32,7 @@ export function NotificationList({
   onNavigate,
   className,
 }: NotificationListProps) {
+  const { t } = useTranslation();
   // Opening the panel or the page refreshes the list and the count.
   const list = useInfiniteQuery({
     ...notificationListQuery(),
@@ -78,7 +80,7 @@ export function NotificationList({
             <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
               {markAll.isError && (
                 <p role="alert" className="text-xs text-destructive">
-                  Couldn't mark all as read. Try again.
+                  {t('notifications.markAllFailed')}
                 </p>
               )}
               <Button
@@ -89,7 +91,7 @@ export function NotificationList({
                 data-testid="notifications-mark-all-read"
               >
                 <CheckCheck aria-hidden="true" />
-                Mark all as read
+                {t('notifications.markAll')}
               </Button>
             </div>
           )}
@@ -98,13 +100,13 @@ export function NotificationList({
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {list.isPending ? (
-          <LoadingState label="Loading notifications" className="m-3" />
+          <LoadingState label={t('notifications.loading')} className="m-3" />
         ) : !list.data ? (
           <ErrorState
             size="section"
             headingLevel={headingLevel}
-            title="Couldn't load notifications"
-            description="Your notifications are unchanged."
+            title={t('notifications.loadError')}
+            description={t('notifications.unchanged')}
             className="m-3"
             secondaryAction={
               <Button
@@ -114,7 +116,7 @@ export function NotificationList({
                 loading={list.isFetching}
                 data-testid="notifications-retry"
               >
-                Try again
+                {t('notifications.tryAgain')}
               </Button>
             }
           />
@@ -123,8 +125,8 @@ export function NotificationList({
             size="section"
             headingLevel={headingLevel}
             icon={Bell}
-            title="No notifications"
-            description="Mentions, replies and requests that need you will appear here."
+            title={t('notifications.empty')}
+            description={t('notifications.emptyHint')}
             className="m-3"
           />
         ) : (
@@ -145,7 +147,7 @@ export function NotificationList({
             {list.isFetchNextPageError ? (
               <>
                 <p role="alert" className="text-xs text-destructive">
-                  Couldn't load older notifications.
+                  {t('notifications.olderError')}
                 </p>
                 <Button
                   variant="outline"
@@ -154,7 +156,7 @@ export function NotificationList({
                   loading={list.isFetchingNextPage}
                   data-testid="notifications-load-older-retry"
                 >
-                  Try again
+                  {t('notifications.tryAgain')}
                 </Button>
               </>
             ) : (
@@ -165,7 +167,7 @@ export function NotificationList({
                 loading={list.isFetchingNextPage}
                 data-testid="notifications-load-older"
               >
-                Load older notifications
+                {t('notifications.older')}
               </Button>
             )}
           </div>
@@ -184,6 +186,7 @@ function NotificationRow({
   spaceName?: string;
   onNavigate?: () => void;
 }) {
+  const { t } = useTranslation();
   const unread = entry.readAt == null;
   // "Mark as read" is about the reply the row shows. A newer reply that
   // replaced it since the list was read stays unread, and the refresh that
@@ -229,7 +232,7 @@ function NotificationRow({
           )}
           <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
             <span className={unread ? 'font-medium text-foreground' : undefined}>
-              {unread ? 'Unread' : 'Read'}
+              {unread ? t('notifications.unread') : t('notifications.read')}
             </span>
             <span aria-hidden="true">·</span>
             {spaceName && (
@@ -248,15 +251,15 @@ function NotificationRow({
             className="shrink-0"
             onClick={() => mark.mutate()}
             loading={mark.isPending}
-            aria-label={`Mark as read: ${entry.text}`}
+            aria-label={t('notifications.markLabel', { text: entry.text })}
           >
-            Mark as read
+            {t('notifications.mark')}
           </Button>
         )}
       </div>
       {unread && mark.isError && (
         <p role="alert" className="mt-1 text-xs text-destructive">
-          Couldn't mark this notification as read. Try again.
+          {t('notifications.markError')}
         </p>
       )}
     </li>

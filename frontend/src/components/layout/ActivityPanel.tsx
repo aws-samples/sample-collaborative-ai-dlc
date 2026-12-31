@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams } from 'react-router';
 import { X, Bot, Clock, ChevronDown, Wrench, Check, AlertTriangle, Loader2 } from 'lucide-react';
@@ -45,6 +46,7 @@ interface ActivityPanelProps {
 // ---------------------------------------------------------------------------
 
 export function ActivityPanel({ sprintId, onClose }: ActivityPanelProps) {
+  const { t: translate } = useTranslation();
   const { projectId } = useParams<{ projectId: string }>();
   const { user } = useAuth();
   const userName = user?.displayName || user?.email || '';
@@ -238,7 +240,7 @@ export function ActivityPanel({ sprintId, onClose }: ActivityPanelProps) {
         <TabsList className="h-7 p-0.5">
           <TabsTrigger value="agent" className="h-6 px-2.5 text-xs gap-1.5">
             <Bot className="h-3 w-3" />
-            Agent
+            {translate('settings.agent')}
             {agentRunning && (
               <span className="relative flex h-1.5 w-1.5 ml-0.5">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-agent-running opacity-75" />
@@ -248,7 +250,7 @@ export function ActivityPanel({ sprintId, onClose }: ActivityPanelProps) {
           </TabsTrigger>
           <TabsTrigger value="timeline" className="h-6 px-2.5 text-xs gap-1.5">
             <Clock className="h-3 w-3" />
-            Timeline
+            {translate('activityPanel.timeline')}
             {timelineEvents.length > 0 && (
               <Badge variant="secondary" className="h-4 px-1 text-2xs ml-0.5">
                 {timelineEvents.length}
@@ -257,7 +259,7 @@ export function ActivityPanel({ sprintId, onClose }: ActivityPanelProps) {
           </TabsTrigger>
           <TabsTrigger value="discussions" className="h-6 px-2.5 text-xs gap-1.5">
             <MessageSquare className="h-3 w-3" />
-            Discuss
+            {translate('discussButton.discuss')}
             {totalUnread > 0 && (
               <Badge className="h-4 px-1 text-2xs ml-0.5">
                 {totalUnread > 99 ? '99+' : totalUnread}
@@ -271,7 +273,8 @@ export function ActivityPanel({ sprintId, onClose }: ActivityPanelProps) {
             size="icon"
             className="h-6 w-6"
             onClick={onClose}
-            aria-label="Close activity panel"
+            data-panel-close
+            aria-label={translate('activityPanel.closeActivityPanel')}
           >
             <X aria-hidden="true" className="h-3 w-3" />
           </Button>
@@ -346,14 +349,15 @@ function AgentTab({
 }
 
 function AgentIdleState() {
+  const { t } = useTranslation();
   return (
     <div className="flex flex-col items-center justify-center py-12 px-3 text-center">
       <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center mb-3">
         <Bot className="h-5 w-5 text-muted-foreground" />
       </div>
-      <p className="text-sm text-muted-foreground">No agent output recorded</p>
+      <p className="text-sm text-muted-foreground">{t('activityPanel.noAgentOutputRecorded')}</p>
       <p className="text-xs text-muted-foreground mt-1">
-        This v1 space is read-only — agent activity is shown when available.
+        {t('activityPanel.thisV1SpaceIsReadOnlyAgent')}
       </p>
     </div>
   );
@@ -376,6 +380,7 @@ export function AgentStreamView({
   agentStatus: string | null;
   onCancel?: () => void;
 }) {
+  const { t } = useTranslation();
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const outputRef = useRef<HTMLDivElement>(null);
 
@@ -410,16 +415,16 @@ export function AgentStreamView({
           )}
           <span className="text-xs font-medium">
             {isStreaming
-              ? 'Agent running'
+              ? t('sidebar.running')
               : agentStatus === 'completed'
-                ? 'Completed'
+                ? t('work.completed')
                 : agentStatus === 'failed'
-                  ? 'Failed'
-                  : 'Idle'}
+                  ? t('work.failed')
+                  : t('activityPanel.idle')}
           </span>
           {toolCalls.length > 0 && (
             <Badge variant="secondary" className="h-4 px-1 text-2xs">
-              {completedTools.length}/{toolCalls.length} tools
+              {completedTools.length}/{toolCalls.length} {t('activityPanel.tools')}
             </Badge>
           )}
         </div>
@@ -430,7 +435,7 @@ export function AgentStreamView({
             className="h-6 text-xs text-destructive"
             onClick={onCancel}
           >
-            Cancel
+            {t('common.cancel')}
           </Button>
         )}
       </div>
@@ -444,7 +449,7 @@ export function AgentStreamView({
             variant="outline"
             className="ml-auto h-4 px-1 text-2xs border-agent-running/30 text-agent-running shrink-0"
           >
-            running
+            {t('messageBubble.running')}
           </Badge>
         </div>
       )}
@@ -460,7 +465,11 @@ export function AgentStreamView({
               className={cn('h-3 w-3 transition-transform', !historyExpanded && '-rotate-90')}
             />
             <Wrench className="h-3 w-3" />
-            <span>Tool history ({completedTools.length})</span>
+            <span>
+              {t('activityPanel.toolHistory')}
+              {completedTools.length}
+              {t('common.closeParen')}
+            </span>
           </button>
           {historyExpanded && (
             <div className="space-y-0.5 ml-5 mt-1">
@@ -474,7 +483,8 @@ export function AgentStreamView({
                   <span className="font-mono text-muted-foreground truncate">{tc.name}</span>
                   {tc.elapsed != null && (
                     <span className="text-muted-foreground/50 ml-auto shrink-0">
-                      {(tc.elapsed / 1000).toFixed(1)}s
+                      {(tc.elapsed / 1000).toFixed(1)}
+                      {t('stageDetail.s')}
                     </span>
                   )}
                 </div>
@@ -503,7 +513,7 @@ export function AgentStreamView({
       {isStreaming && !streamingText && !activeTool && (
         <div className="flex items-center gap-2 py-4 justify-center text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          <span className="text-xs">Waiting for agent output...</span>
+          <span className="text-xs">{t('activityPanel.waitingForAgentOutput')}</span>
         </div>
       )}
     </div>
@@ -545,14 +555,15 @@ function TimelineTab({ events, loading }: { events: TimelineEvent[]; loading: bo
 }
 
 function TimelineEmptyState() {
+  const { t } = useTranslation();
   return (
     <div className="flex flex-col items-center justify-center py-12 px-3 text-center">
       <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center mb-3">
         <Clock className="h-5 w-5 text-muted-foreground" />
       </div>
-      <p className="text-sm text-muted-foreground">No events yet</p>
+      <p className="text-sm text-muted-foreground">{t('timelinePanel.noEventsYet')}</p>
       <p className="text-xs text-muted-foreground/60 mt-1">
-        Sprint activity will appear here as it happens
+        {t('activityPanel.sprintActivityWillAppearHereAsIt')}
       </p>
     </div>
   );
@@ -563,6 +574,7 @@ function TimelineEmptyState() {
 // ---------------------------------------------------------------------------
 
 export function TimelineEventItem({ event }: { event: TimelineEvent }) {
+  const { t } = useTranslation();
   const timeAgo = formatTimelineTimestamp(event.timestamp);
   const { color } = getEventStyle(event.type);
   const openQuestion = useQuestionLink();
@@ -579,7 +591,7 @@ export function TimelineEventItem({ event }: { event: TimelineEvent }) {
           <button
             type="button"
             onClick={() => openQuestion(event.questionId!)}
-            title="Go to question"
+            title={t('timelinePanel.goToQuestion')}
             className="text-xs font-medium leading-tight text-left hover:underline cursor-pointer"
           >
             {event.title}

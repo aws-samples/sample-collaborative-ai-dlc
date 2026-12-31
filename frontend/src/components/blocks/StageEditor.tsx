@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { GitBranch, Plus, ShieldCheck, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -74,9 +76,9 @@ const listToCsv = (l?: string[]) => (l ?? []).join(', ');
 const unique = (items: string[]) => [...new Set(items.filter(Boolean))];
 
 const verificationLabel = (stage: StageForm) => {
-  if (stage.humanValidation === 'required') return 'human-gated';
+  if (stage.humanValidation === 'required') return uiI18n.t('stageEditor.humanGated');
   if (stage.humanValidation === 'conditional' || stage.reviewer) return 'mixed';
-  return 'self-halting';
+  return uiI18n.t('stageEditor.selfHalting');
 };
 
 export function StageEditor({
@@ -86,6 +88,7 @@ export function StageEditor({
   referenceOptions = {},
   responsibilities,
 }: Props) {
+  const { t } = useTranslation();
   const set = (patch: Partial<StageForm>) => onChange({ ...value, ...patch });
   const summaryBranchId = useId();
 
@@ -117,20 +120,21 @@ export function StageEditor({
       <div className="sticky top-0 z-10 rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary" className="h-6">
-            {value.phase || 'unphased'}
+            {value.phase || uiI18n.t('stageEditor.unphased')}
           </Badge>
           <Badge variant="outline" className="h-6">
-            {value.leadAgent || 'no lead agent'}
+            {value.leadAgent || uiI18n.t('stageEditor.noLead')}
           </Badge>
           <Badge variant="outline" className="h-6">
             {runMode}
           </Badge>
           <Badge variant={branchEnabled ? 'default' : 'outline'} className="h-6 gap-1">
             <GitBranch className="h-3 w-3" />
-            {branchEnabled ? 'unit branch' : 'single run'}
+            {branchEnabled ? t('stageEditor.unitBranch') : uiI18n.t('stageEditor.singleRun')}
           </Badge>
           <Badge variant="outline" className="h-6">
-            {artifactInputs.length} in / {artifactOutputs.length} out
+            {artifactInputs.length} {t('stageEditor.in')} {artifactOutputs.length}{' '}
+            {t('stageEditor.out')}
           </Badge>
           <Badge variant="outline" className="h-6 gap-1">
             <ShieldCheck className="h-3 w-3" />
@@ -138,7 +142,7 @@ export function StageEditor({
           </Badge>
           <span className="ml-auto flex items-center gap-2">
             <Label htmlFor={summaryBranchId} className="text-xs">
-              Branch by unit of work
+              {t('stageEditor.branchByUnitOfWork')}
             </Label>
             <Switch
               id={summaryBranchId}
@@ -152,12 +156,14 @@ export function StageEditor({
 
       <Tabs defaultValue="overview" className="w-full">
         <TabsList className="flex h-auto flex-wrap">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="flow">Flow</TabsTrigger>
-          <TabsTrigger value="run">Run</TabsTrigger>
-          <TabsTrigger value="verify">Verify</TabsTrigger>
-          {responsibilities && <TabsTrigger value="responsibilities">Responsibilities</TabsTrigger>}
-          <TabsTrigger value="advanced">Advanced</TabsTrigger>
+          <TabsTrigger value="overview">{t('stageEditor.overview')}</TabsTrigger>
+          <TabsTrigger value="flow">{t('stageEditor.flow')}</TabsTrigger>
+          <TabsTrigger value="run">{t('stageEditor.run')}</TabsTrigger>
+          <TabsTrigger value="verify">{t('environmentBuilder.verify')}</TabsTrigger>
+          {responsibilities && (
+            <TabsTrigger value="responsibilities">{t('stageEditor.responsibilities')}</TabsTrigger>
+          )}
+          <TabsTrigger value="advanced">{t('stageEditor.advanced')}</TabsTrigger>
         </TabsList>
 
         {responsibilities && (
@@ -169,48 +175,48 @@ export function StageEditor({
         <TabsContent value="overview" className="space-y-4 pt-2">
           <div className="grid gap-4 md:grid-cols-2">
             <div className="grid gap-2">
-              <Label>Phase</Label>
+              <Label>{t('stageEditor.phase')}</Label>
               <Input
                 value={value.phase ?? ''}
                 onChange={(e) => set({ phase: e.target.value })}
-                placeholder="ideation"
+                placeholder={t('stageEditor.ideation')}
                 disabled={disabled}
               />
             </div>
             <ChipPicker
-              label="Lead agent"
+              label={t('stageEditor.leadAgent')}
               single
               values={value.leadAgent ? [value.leadAgent] : []}
               options={referenceOptions.agents}
               onChange={(items) => set({ leadAgent: items[0] ?? '' })}
               disabled={disabled}
-              placeholder="Search agents"
+              placeholder={t('stageEditor.searchAgents')}
             />
           </div>
           <ChipPicker
-            label="Support agents"
+            label={t('stageEditor.supportAgents')}
             values={value.supportAgents ?? []}
             options={referenceOptions.agents}
             onChange={(items) => set({ supportAgents: items })}
             disabled={disabled}
-            placeholder="Add support agents"
+            placeholder={t('stageEditor.addSupportAgents')}
           />
           <div className="grid gap-4 md:grid-cols-2">
             <div className="grid gap-2">
-              <Label>Inputs summary</Label>
+              <Label>{t('stageEditor.inputsSummary')}</Label>
               <Textarea
                 value={value.inputs ?? ''}
                 onChange={(e) => set({ inputs: e.target.value })}
-                placeholder="Human-readable description of what this stage reads"
+                placeholder={t('stageEditor.humanReadableDescriptionOfWhatThisStage')}
                 disabled={disabled}
               />
             </div>
             <div className="grid gap-2">
-              <Label>Outputs summary</Label>
+              <Label>{t('stageEditor.outputsSummary')}</Label>
               <Textarea
                 value={value.outputs ?? ''}
                 onChange={(e) => set({ outputs: e.target.value })}
-                placeholder="Human-readable description of what this stage writes"
+                placeholder={t('stageEditor.humanReadableDescriptionOfWhatThisStage2')}
                 disabled={disabled}
               />
             </div>
@@ -219,12 +225,12 @@ export function StageEditor({
 
         <TabsContent value="flow" className="space-y-4 pt-2">
           <ChipPicker
-            label="Artifacts consumed"
+            label={t('stageEditor.artifactsConsumed')}
             values={artifactInputs}
             options={referenceOptions.artifacts}
             onChange={setConsumes}
             disabled={disabled}
-            placeholder="Add input artifacts"
+            placeholder={t('stageEditor.addInputArtifacts')}
           />
           {consumes.length > 0 && (
             <div className="rounded-md border">
@@ -236,7 +242,7 @@ export function StageEditor({
                   <span className="font-medium">{item.artifact}</span>
                   <span className="ml-auto flex items-center gap-2">
                     <Label htmlFor={`required-${item.artifact}`} className="text-xs">
-                      Required
+                      {t('common.required')}
                     </Label>
                     <Switch
                       id={`required-${item.artifact}`}
@@ -250,34 +256,34 @@ export function StageEditor({
             </div>
           )}
           <ChipPicker
-            label="Artifacts produced"
+            label={t('stageEditor.artifactsProduced')}
             values={value.produces ?? []}
             options={referenceOptions.artifacts}
             onChange={(items) => set({ produces: items })}
             disabled={disabled}
-            placeholder="Add output artifacts"
+            placeholder={t('stageEditor.addOutputArtifacts')}
           />
           <ChipPicker
-            label="Dependency stages"
+            label={t('stageEditor.dependencyStages')}
             values={value.requires ?? []}
             options={referenceOptions.stages}
             onChange={(items) => set({ requires: items })}
             disabled={disabled}
-            placeholder="Add required stages"
+            placeholder={t('stageEditor.addRequiredStages')}
           />
         </TabsContent>
 
         <TabsContent value="run" className="space-y-4 pt-2">
           <div className="grid gap-4 md:grid-cols-2">
             <SelectField
-              label="Run mode"
+              label={t('stageEditor.runMode')}
               value={runMode}
               values={['inline', 'subagent', 'agent-team']}
               onChange={(mode) => set({ mode })}
               disabled={disabled}
             />
             <SelectField
-              label="Execution policy"
+              label={t('stageEditor.executionPolicy')}
               value={execution}
               values={['ALWAYS', 'CONDITIONAL']}
               onChange={(next) => set({ execution: next })}
@@ -286,11 +292,11 @@ export function StageEditor({
           </div>
           {execution === 'CONDITIONAL' && (
             <div className="grid gap-2">
-              <Label>Condition</Label>
+              <Label>{t('stageEditor.condition')}</Label>
               <Input
                 value={value.condition ?? ''}
                 onChange={(e) => set({ condition: e.target.value })}
-                placeholder="e.g. project is brownfield"
+                placeholder={t('stageEditor.eGProjectIsBrownfield')}
                 disabled={disabled}
               />
             </div>
@@ -298,11 +304,11 @@ export function StageEditor({
           <div className="flex items-center justify-between gap-4 rounded-md border p-3">
             <div className="space-y-1">
               <Label htmlFor="branch-unit-work" className="text-sm">
-                Branch by unit of work
+                {t('stageEditor.branchByUnitOfWork')}
               </Label>
               {value.forEach && value.forEach !== UNIT_OF_WORK && (
                 <p className="text-xs text-amber-600 dark:text-amber-500">
-                  Current value is unsupported by runtime: {value.forEach}
+                  {t('stageEditor.currentValueIsUnsupportedByRuntime')} {value.forEach}
                 </p>
               )}
             </div>
@@ -317,25 +323,25 @@ export function StageEditor({
 
         <TabsContent value="verify" className="space-y-4 pt-2">
           <ChipPicker
-            label="Deterministic sensors"
+            label={t('stageEditor.deterministicSensors')}
             values={value.sensors ?? []}
             options={referenceOptions.sensors}
             onChange={(items) => set({ sensors: items })}
             disabled={disabled}
-            placeholder="Add sensors"
+            placeholder={t('stageEditor.addSensors')}
           />
           <div className="grid gap-4 md:grid-cols-2">
             <ChipPicker
-              label="Reviewer"
+              label={t('stageEditor.reviewer')}
               single
               values={value.reviewer ? [value.reviewer] : []}
               options={referenceOptions.agents}
               onChange={(items) => set({ reviewer: items[0] ?? null })}
               disabled={disabled}
-              placeholder="Search reviewer agents"
+              placeholder={t('stageEditor.searchReviewerAgents')}
             />
             <div className="grid gap-2">
-              <Label>Reviewer max iterations</Label>
+              <Label>{t('stageEditor.reviewerMaxIterations')}</Label>
               <Input
                 type="number"
                 min={1}
@@ -351,11 +357,11 @@ export function StageEditor({
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border p-3">
             <div className="space-y-1">
               <Label htmlFor="human-validation-required" className="text-sm">
-                Human validation required
+                {t('stageEditor.humanValidationRequired')}
               </Label>
               <SelectField
                 compact
-                label="Human validation mode"
+                label={t('stageEditor.humanValidationMode')}
                 value={value.humanValidation ?? 'none'}
                 values={['none', 'conditional', 'required']}
                 onChange={(humanValidation) => set({ humanValidation })}
@@ -373,31 +379,31 @@ export function StageEditor({
 
         <TabsContent value="advanced" className="space-y-4 pt-2">
           <ManualCsvField
-            label="Manual input artifacts"
+            label={t('stageEditor.manualInputArtifacts')}
             value={artifactInputs}
             onChange={setConsumes}
             disabled={disabled}
           />
           <ManualCsvField
-            label="Manual output artifacts"
+            label={t('stageEditor.manualOutputArtifacts')}
             value={value.produces ?? []}
             onChange={(items) => set({ produces: items })}
             disabled={disabled}
           />
           <ManualCsvField
-            label="Manual stage dependencies"
+            label={t('stageEditor.manualStageDependencies')}
             value={value.requires ?? []}
             onChange={(items) => set({ requires: items })}
             disabled={disabled}
           />
           <ManualCsvField
-            label="Blocks on"
+            label={t('stageEditor.blocksOn')}
             value={value.blocksOn ?? []}
             onChange={(items) => set({ blocksOn: items })}
             disabled={disabled}
           />
           <div className="grid gap-2">
-            <Label>Raw forEach value</Label>
+            <Label>{t('stageEditor.rawForEachValue')}</Label>
             <Input
               value={value.forEach ?? ''}
               onChange={(e) => set({ forEach: e.target.value || null })}
@@ -460,6 +466,7 @@ function ManualCsvField({
   onChange: (value: string[]) => void;
   disabled?: boolean;
 }) {
+  const { t } = useTranslation();
   const id = useId();
   return (
     <div className="grid gap-2">
@@ -468,7 +475,7 @@ function ManualCsvField({
         id={id}
         value={listToCsv(value)}
         onChange={(e) => onChange(csvToList(e.target.value))}
-        placeholder="comma-separated ids"
+        placeholder={t('stageEditor.commaSeparatedIds')}
         disabled={disabled}
       />
     </div>
@@ -492,6 +499,7 @@ function ChipPicker({
   placeholder?: string;
   single?: boolean;
 }) {
+  const { t } = useTranslation();
   const id = useId();
   const [draft, setDraft] = useState('');
   const selected = useMemo(() => new Set(values), [values]);
@@ -516,7 +524,9 @@ function ChipPicker({
       <Label htmlFor={id}>{label}</Label>
       <div className="rounded-md border bg-background p-2">
         <div className="mb-2 flex min-h-7 flex-wrap gap-1">
-          {values.length === 0 && <span className="text-xs text-muted-foreground">None</span>}
+          {values.length === 0 && (
+            <span className="text-xs text-muted-foreground">{t('common.none')}</span>
+          )}
           {values.map((item) => {
             const option = options.find((candidate) => candidate.id === item);
             return (
@@ -532,7 +542,7 @@ function ChipPicker({
                     type="button"
                     className="rounded-full hover:text-destructive"
                     onClick={() => remove(item)}
-                    aria-label={`Remove ${item}`}
+                    aria-label={t('stageEditor.removeItem', { item })}
                   >
                     <X className="h-3 w-3" />
                   </button>

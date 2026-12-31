@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import {
   createContext,
@@ -231,7 +232,11 @@ export function DiscussionProvider({
         if (request === latestOpen.current) setDiscussion(thread);
       } catch (err) {
         if (request === latestOpen.current) {
-          setError(err instanceof Error ? err.message : 'Failed to open discussion');
+          setError(
+            err instanceof Error
+              ? err.message
+              : uiI18n.t('discussionProvider.failedToOpenDiscussion'),
+          );
         }
       } finally {
         if (request === latestOpen.current) setLoading(false);
@@ -248,7 +253,7 @@ export function DiscussionProvider({
           const all = await loadList();
           const existing = all.find((d) => matchesAnchor(d, args));
           if (!existing)
-            throw new Error('No discussion yet. You have view-only access to this space.');
+            throw new Error(uiI18n.t('discussionProvider.noDiscussionYetYouHaveViewOnly'));
           return existing;
         }
         const created = await discussionsService.getOrCreate(scope, args);
@@ -266,7 +271,7 @@ export function DiscussionProvider({
         const known =
           discussions.find((d) => d.id === discussionId) ||
           (await loadList()).find((d) => d.id === discussionId);
-        if (!known) throw new Error('Discussion not found');
+        if (!known) throw new Error(uiI18n.t('discussionProvider.discussionNotFound'));
         return known;
       });
     },

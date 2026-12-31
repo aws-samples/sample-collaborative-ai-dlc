@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useIntent } from '@/contexts/IntentContext';
@@ -21,7 +23,7 @@ import {
   nativeResumeAvailable,
   reshapeDisabledReason,
   resumeOrExplain,
-  VIEW_ONLY_REASON,
+  viewOnlyReason,
   type ResumeNotice,
 } from '@/lib/intentActions';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
@@ -53,8 +55,12 @@ function summarizeReviewGates(detail: IntentDetail, gates: IntentGate[]): Intent
         ).length
       : 0;
     const summary = [
-      stage?.stageId ? `Review ${displayStageName(stage.stageId)}` : 'Review required',
-      artifacts > 0 ? `${artifacts} artifact${artifacts === 1 ? '' : 's'}` : null,
+      stage?.stageId
+        ? uiI18n.t('intentObservabilityPage.reviewValue', {
+            value: displayStageName(stage.stageId),
+          })
+        : uiI18n.t('toolsRegistry.reviewRequired'),
+      artifacts > 0 ? uiI18n.t('quantities.artifact', { count: artifacts }) : null,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -82,9 +88,10 @@ function withStageFailure(detail: IntentDetail): IntentDetail {
 const TERMINAL: ReadonlySet<Intent['status']> = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED']);
 
 function BodySkeleton() {
+  const { t } = useTranslation();
   return (
     <div className="space-y-6">
-      <Skeleton label="Loading intent" className="h-28 rounded-lg" />
+      <Skeleton label={t('sidebar.loading')} className="h-28 rounded-lg" />
       <Skeleton className="h-16 rounded-lg" />
       <Skeleton className="h-64 rounded-lg" />
     </div>
@@ -111,6 +118,7 @@ function startAgainAvailable(intent: Intent, stalled: boolean, hasFailedStage: b
 }
 
 function IntentOverview() {
+  const { t } = useTranslation();
   const {
     projectId,
     intentId,
@@ -189,7 +197,7 @@ function IntentOverview() {
     try {
       await cancelIntent();
     } catch (err) {
-      reportFailure(err, 'Failed to cancel intent');
+      reportFailure(err, t('intentObservabilityPage.failedToCancelIntent'));
       throw err;
     }
   };
@@ -200,7 +208,7 @@ function IntentOverview() {
       await deleteIntent();
       navigate(spacePath);
     } catch (err) {
-      reportFailure(err, 'Failed to delete intent');
+      reportFailure(err, t('intent.deleteError'));
       throw err;
     }
   };
@@ -208,7 +216,9 @@ function IntentOverview() {
   const runAction = async (
     kind: 'restart' | 'resume',
     action: () => Promise<void>,
-    fallback = kind === 'resume' ? 'Failed to resume the run' : 'Failed to restart',
+    fallback = kind === 'resume'
+      ? t('intentObservabilityPage.failedToResumeTheRun')
+      : t('intentObservabilityPage.failedToRestart'),
   ) => {
     setPendingAction(kind);
     setActionError(null);
@@ -278,7 +288,7 @@ function IntentOverview() {
           {cached ? (
             <IntentPageHeader intent={cached} />
           ) : (
-            <Skeleton label="Loading intent" className="h-9 w-72 rounded-md" />
+            <Skeleton label={t('sidebar.loading')} className="h-9 w-72 rounded-md" />
           )}
           <BodySkeleton />
         </div>
@@ -292,7 +302,7 @@ function IntentOverview() {
 
   const backToSpace = (
     <Button asChild variant="outline" size="sm">
-      <Link to={spacePath}>Back to space</Link>
+      <Link to={spacePath}>{t('intentNotFoundState.backToSpace')}</Link>
     </Button>
   );
 
@@ -301,8 +311,8 @@ function IntentOverview() {
       <ErrorState
         headingLevel={1}
         className="mx-auto mt-8 w-full max-w-lg"
-        title="Couldn't load this intent"
-        description="The intent could not be retrieved. Check your connection and try again."
+        title={t('intentObservabilityPage.couldnTLoadThisIntent')}
+        description={t('intentObservabilityPage.theIntentCouldNotBeRetrievedCheck')}
         onRetry={() => void retryLoad()}
         retrying={retryingLoad}
         secondaryAction={backToSpace}
@@ -315,8 +325,8 @@ function IntentOverview() {
       <EmptyState
         headingLevel={1}
         className="mx-auto mt-8 w-full max-w-lg"
-        title="Intent not found"
-        description="This intent may have been removed, or you may no longer have access to it."
+        title={t('intent.notFound')}
+        description={t('intentObservabilityPage.thisIntentMayHaveBeenRemovedOr')}
         action={backToSpace}
       />
     );
@@ -330,7 +340,7 @@ function IntentOverview() {
   const native = isNativeIntent(intent);
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   const mayStartAgain = startAgainAvailable(intent, derived.stalled, Boolean(failedStage));
-  const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
+  const reshapeBlockedReason = readOnly ? viewOnlyReason() : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
 
   // Recovery replays saved work for any writer. Undoing a human abort and
@@ -370,7 +380,7 @@ function IntentOverview() {
                 await intentsService.start(projectId, intentId);
                 await reload();
               },
-              native ? 'Failed to resume the run' : undefined,
+              native ? t('intentObservabilityPage.failedToResumeTheRun') : undefined,
             ),
         }
       : undefined,
@@ -392,7 +402,7 @@ function IntentOverview() {
           <Alert
             tone="danger"
             live
-            title="Couldn't refresh this intent"
+            title={t('intentObservabilityPage.couldnTRefreshThisIntent')}
             action={
               <Button
                 size="sm"
@@ -400,11 +410,13 @@ function IntentOverview() {
                 onClick={() => void retryLoad()}
                 loading={retryingLoad}
               >
-                Retry
+                {t('common.retry')}
               </Button>
             }
           >
-            <AlertDescription>The information shown may be out of date.</AlertDescription>
+            <AlertDescription>
+              {t('intentObservabilityPage.theInformationShownMayBeOutOf')}
+            </AlertDescription>
           </Alert>
         )}
 
@@ -416,7 +428,10 @@ function IntentOverview() {
           actions={
             // Same arrangement and items as the Work header.
             <>
-              <DiscussButton entityType="intent" entityTitle={intent.title || 'Intent'} />
+              <DiscussButton
+                entityType="intent"
+                entityTitle={intent.title || t('intent.singular')}
+              />
               <IntentActionsMenu
                 intent={intent}
                 onConfiguration={() => setConfigurationOpen(true)}
@@ -465,7 +480,9 @@ function IntentOverview() {
         {!native && (
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-sm">Execution progress</CardTitle>
+              <CardTitle className="text-sm">
+                {t('intentObservabilityPage.executionProgress')}
+              </CardTitle>
             </CardHeader>
             <CardContent>
               <IntentStageList />
@@ -476,7 +493,7 @@ function IntentOverview() {
         {detail.metrics.length > 0 && (
           <Card className="w-full">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Run cost and usage</CardTitle>
+              <CardTitle className="text-sm">{t('usageMetrics.runCostAndUsage')}</CardTitle>
             </CardHeader>
             <CardContent className="w-full">
               <UsageMetrics

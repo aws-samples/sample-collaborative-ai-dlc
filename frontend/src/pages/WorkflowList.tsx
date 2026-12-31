@@ -1,3 +1,6 @@
+import { workflowStatusLabel } from '@/lib/displayNames';
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import {
@@ -42,6 +45,7 @@ import { Plus, Trash2, Workflow as WorkflowIcon, Lock, Package } from 'lucide-re
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export default function WorkflowList() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const selectedLibraryRelease = searchParams.get('libraryRelease') || null;
@@ -95,9 +99,7 @@ export default function WorkflowList() {
         .catch((error) => {
           if (!cancelled) {
             setSelectedReleaseError(
-              error instanceof Error
-                ? error.message
-                : 'The selected AI-DLC version could not be loaded.',
+              error instanceof Error ? error.message : uiI18n.t('composer.versionError'),
             );
           }
         });
@@ -155,27 +157,24 @@ export default function WorkflowList() {
               <WorkflowIcon className="h-7 w-7 text-primary" />
             </div>
             <div>
-              <h1 className="text-3xl font-bold tracking-tight">Workflows</h1>
-              <p className="text-sm text-muted-foreground mt-0.5">
-                Compose reusable stages into runnable workflows
-              </p>
+              <h1 className="text-3xl font-bold tracking-tight">{t('navigation.workflows')}</h1>
+              <p className="text-sm text-muted-foreground mt-0.5">{t('composer.description')}</p>
             </div>
           </div>
           <Button onClick={openCreate} className="gap-2" disabled={!releaseReady}>
             <Plus className="h-4 w-4" />
-            New Workflow
+            {t('composer.new')}
           </Button>
         </div>
 
         {selectedReleaseError && (
           <p role="alert" className="mb-4 text-sm text-destructive">
-            The selected AI-DLC version could not be loaded for workflow authoring. Choose another
-            version before continuing. {selectedReleaseError}
+            {t('composer.loadVersionError')} {selectedReleaseError}
           </p>
         )}
         {selectedLibraryRelease && selectedReleaseLabel && (
           <p role="status" className="mb-4 rounded-md border bg-muted px-3 py-2 text-sm">
-            New and edited workflows use {selectedReleaseLabel} for versioned stage references.
+            {t('composer.release', { release: selectedReleaseLabel })}
           </p>
         )}
 
@@ -196,13 +195,13 @@ export default function WorkflowList() {
               <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
                 <WorkflowIcon className="h-7 w-7 text-muted-foreground" />
               </div>
-              <h3 className="text-lg font-semibold mb-1">No workflows yet</h3>
+              <h3 className="text-lg font-semibold mb-1">{t('composer.empty')}</h3>
               <p className="text-sm text-muted-foreground mb-6 text-center max-w-sm">
-                Create a workflow to arrange library blocks into your own phases and flow.
+                {t('composer.emptyHint')}
               </p>
               <Button onClick={openCreate} className="gap-2" disabled={!releaseReady}>
                 <Plus className="h-4 w-4" />
-                New Workflow
+                {t('composer.new')}
               </Button>
             </CardContent>
           </Card>
@@ -225,7 +224,7 @@ export default function WorkflowList() {
                     {wf.readOnly ? (
                       <Badge variant="outline" className="h-5 gap-1 text-[9px] shrink-0">
                         <Lock className="h-2.5 w-2.5" />
-                        SYSTEM
+                        {t('blockLibrary.system')}
                       </Badge>
                     ) : (
                       <Button
@@ -247,8 +246,12 @@ export default function WorkflowList() {
                     </p>
                   )}
                   <div className="flex items-center gap-2 text-[11px] text-muted-foreground/60">
-                    <span>{wf.status}</span>
-                    {wf.basedOn && <span>· forked from {wf.basedOn}</span>}
+                    <span>{workflowStatusLabel(wf.status)}</span>
+                    {wf.basedOn && (
+                      <span>
+                        {t('composer.basedOn')} {wf.basedOn}
+                      </span>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -261,7 +264,7 @@ export default function WorkflowList() {
             <div className="mb-4 flex flex-wrap items-center gap-2">
               <Package className="h-4 w-4 text-muted-foreground" />
               <h2 className="text-base font-semibold">
-                Workflow in {stableRelease.label} (stable)
+                {t('composer.stableWorkflow', { release: stableRelease.label })}
               </h2>
               <span className="font-mono text-[11px] text-muted-foreground break-all">
                 {stableRelease.releaseId}
@@ -284,16 +287,17 @@ export default function WorkflowList() {
                     </div>
                     <Badge variant="outline" className="h-5 gap-1 text-[9px] shrink-0">
                       <Package className="h-2.5 w-2.5" />
-                      RELEASE
+                      {t('blockLibraryReleaseSection.release')}
                     </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground mb-2">
-                    Intents pinned to this release run this copy of {stableRelease.workflow.id} in
-                    place of the SYSTEM one.
+                    {t('composer.pinned', { id: stableRelease.workflow.id })}
                   </p>
                   <div className="text-[11px] text-muted-foreground/60">
-                    {stableRelease.workflow.placements.length} stages ·{' '}
-                    {stableRelease.workflow.scopeRefs.length} scopes · read-only
+                    {t('composer.counts', {
+                      stages: stableRelease.workflow.placements.length,
+                      scopes: stableRelease.workflow.scopeRefs.length,
+                    })}
                   </div>
                 </CardContent>
               </Card>
@@ -324,20 +328,20 @@ export default function WorkflowList() {
       <AlertDialog open={!!confirmDelete} onOpenChange={() => setConfirmDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Workflow</AlertDialogTitle>
+            <AlertDialogTitle>{t('composer.deleteTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete <strong>{confirmDelete?.name}</strong>? Its phase tree
-              and placements are removed; the referenced library blocks are untouched.
+              {t('composer.deleteBefore')} <strong>{confirmDelete?.name}</strong>
+              {t('composer.deleteAfter')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={!!deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={!!deleting}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDeleteConfirm}
               disabled={!!deleting}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting ? 'Deleting...' : 'Delete'}
+              {deleting ? t('composer.deleting') : t('composer.delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -354,6 +358,7 @@ interface CreateProps {
 
 // Create blank, or fork an existing workflow (incl. the SYSTEM default).
 function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
+  const { t } = useTranslation();
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [objective, setObjective] = useState('');
@@ -363,8 +368,8 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
 
   const submit = async () => {
     setError(null);
-    if (!ID_RE.test(id)) return setError('Id must be kebab-case.');
-    if (!name.trim()) return setError('Name is required.');
+    if (!ID_RE.test(id)) return setError(t('composer.idError'));
+    if (!name.trim()) return setError(t('composer.nameError'));
     setSaving(true);
     try {
       const input: CreateWorkflowInput = { id, name, objective };
@@ -373,7 +378,7 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
       await workflowsService.putPhases(created.id, DEFAULT_PHASE_NODES);
       onCreated(created.id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to create workflow');
+      setError(e instanceof Error ? e.message : t('composer.createError'));
       setSaving(false);
     }
   };
@@ -382,10 +387,8 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
     <Dialog open onOpenChange={onClose}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>New Workflow</DialogTitle>
-          <DialogDescription>
-            Start blank, or fork an existing workflow to reuse its phase tree and placements.
-          </DialogDescription>
+          <DialogTitle>{t('composer.new')}</DialogTitle>
+          <DialogDescription>{t('composer.newHint')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-2">
           {error && <p className="text-sm text-destructive">{error}</p>}
@@ -394,29 +397,33 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
             <Input value={id} onChange={(e) => setId(e.target.value)} placeholder="my-flow" />
           </div>
           <div className="grid gap-2">
-            <Label>Name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="My Flow" />
-          </div>
-          <div className="grid gap-2">
-            <Label>Objective</Label>
+            <Label>{t('composer.name')}</Label>
             <Input
-              value={objective}
-              onChange={(e) => setObjective(e.target.value)}
-              placeholder="The end-to-end outcome this workflow delivers"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t('workflowList.myFlow')}
             />
           </div>
           <div className="grid gap-2">
-            <Label>Fork from (optional)</Label>
+            <Label>{t('composer.objective')}</Label>
+            <Input
+              value={objective}
+              onChange={(e) => setObjective(e.target.value)}
+              placeholder={t('composer.outcome')}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label>{t('composer.fork')}</Label>
             <select
               value={basedOn}
               onChange={(e) => setBasedOn(e.target.value)}
               className="h-9 rounded-md border bg-background px-3 text-sm"
             >
-              <option value="">— Blank —</option>
+              <option value="">{t('composer.blank')}</option>
               {workflows.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
-                  {w.readOnly ? ' (SYSTEM)' : ''}
+                  {w.readOnly ? uiI18n.t('workflowList.systemSuffix') : ''}
                 </option>
               ))}
             </select>
@@ -424,10 +431,10 @@ function CreateWorkflowDialog({ workflows, onClose, onCreated }: CreateProps) {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button onClick={submit} disabled={saving}>
-            {saving ? 'Creating…' : 'Create'}
+            {saving ? t('composer.creating') : t('composer.create')}
           </Button>
         </DialogFooter>
       </DialogContent>

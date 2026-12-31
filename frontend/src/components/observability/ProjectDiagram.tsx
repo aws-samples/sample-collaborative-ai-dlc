@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { effectiveSprintStatus } from '@/lib/sprintStatus';
 import { FolderGit2 } from 'lucide-react';
@@ -78,6 +79,7 @@ export function ProjectDiagram({
   velocity,
   onNavigate,
 }: Props) {
+  const { t } = useTranslation();
   const { project, sprint, progress, taskStatuses } = info;
   const agentStatus = effectiveSprintStatus(sprint);
   const currentPhase = sprint?.phase as PhaseKey | undefined;
@@ -138,14 +140,14 @@ export function ProjectDiagram({
 
       <div className="flex justify-center py-3 bg-background">
         <div className="px-4 py-1 rounded-full border-2 border-purple-400 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 text-xs font-medium">
-          User Request
+          {t('projectDiagram.userRequest')}
         </div>
       </div>
 
       <div className="px-4 pb-4 bg-background">
         {!sprint && (
           <div className="text-center py-4 text-xs text-muted-foreground/50 italic border border-dashed rounded-lg mb-2">
-            No sprint started
+            {t('projectDiagram.noSprintStarted')}
           </div>
         )}
         {PHASE_CONFIGS.map((phase, phaseIdx) => {

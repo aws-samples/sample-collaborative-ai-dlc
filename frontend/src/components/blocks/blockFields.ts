@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { BlockType } from '@/services/blocks';
 
 // Declarative field config driving the generic simple-block form. Each block
@@ -28,181 +29,329 @@ export interface BlockTypeForm {
 export const SIMPLE_BLOCK_FORMS: Partial<Record<BlockType, BlockTypeForm>> = {
   agent: {
     fields: [
-      { key: 'displayName', label: 'Display name', kind: 'text', placeholder: 'Architect Agent' },
+      {
+        key: 'displayName',
+        get label() {
+          return uiI18n.t('blockFields.displayName');
+        },
+        kind: 'text',
+        get placeholder() {
+          return uiI18n.t('blockFields.architectAgent');
+        },
+      },
       {
         key: 'tier',
-        label: 'Tier',
+        get label() {
+          return uiI18n.t('blockFields.tier');
+        },
         kind: 'text',
         placeholder: 'judgment | balanced | templated',
-        help: 'Work-shaped model class (V2 agent frontmatter). The Admin/project tier-model configuration decides which model each tier runs.',
+        get help() {
+          return uiI18n.t('blockFields.workShapedModelClassV2AgentFrontmatter');
+        },
       },
       {
         key: 'modelOverride',
-        label: 'Model override (legacy)',
+        get label() {
+          return uiI18n.t('blockFields.modelOverrideLegacy');
+        },
         kind: 'text',
         placeholder: 'opus | sonnet',
-        help: 'Raw model pin from pre-tier baselines. Beats the fallback row but not a tier row or the flat CLI selection.',
+        get help() {
+          return uiI18n.t('blockFields.rawModelPinFromPreTierBaselines');
+        },
       },
-      { key: 'disallowedTools', label: 'Disallowed tools', kind: 'text', placeholder: 'Task' },
+      {
+        key: 'disallowedTools',
+        get label() {
+          return uiI18n.t('blockFields.disallowedTools');
+        },
+        kind: 'text',
+        placeholder: 'Task',
+      },
       {
         key: 'tools',
-        label: 'Tools allowlist',
+        get label() {
+          return uiI18n.t('blockFields.toolsAllowlist');
+        },
         kind: 'csv',
         placeholder: 'read, shell',
-        help: 'Optional. When set, restricts the agent to these tools (reviewers use read, shell).',
+        get help() {
+          return uiI18n.t('blockFields.optionalWhenSetRestrictsTheAgentTo');
+        },
       },
       {
         key: 'examples',
-        label: 'Knowledge examples',
+        get label() {
+          return uiI18n.t('blockFields.knowledgeExamples');
+        },
         kind: 'csv',
         placeholder: 'tech-stack.md, infrastructure-preferences.md',
-        help: 'Example team-knowledge files this agent reads (V2 agent frontmatter).',
+        get help() {
+          return uiI18n.t('blockFields.exampleTeamKnowledgeFilesThisAgentReads');
+        },
       },
     ],
-    bodyLabel: 'Persona',
-    bodyHelp: 'Responsibilities, collaboration, and knowledge-loading order.',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.persona');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.responsibilitiesCollaborationAndKnowledgeLoadingOrder');
+    },
   },
   scope: {
     fields: [
       {
         key: 'depth',
-        label: 'Depth',
+        get label() {
+          return uiI18n.t('blockFields.depth');
+        },
         kind: 'text',
         placeholder: 'Minimal | Standard | Comprehensive',
       },
       {
         key: 'testStrategy',
-        label: 'Test strategy',
+        get label() {
+          return uiI18n.t('blockFields.testStrategy');
+        },
         kind: 'text',
         placeholder: 'Minimal | Standard | Comprehensive',
-        help: 'Test depth, orthogonal to depth. Defaults to depth when left blank.',
+        get help() {
+          return uiI18n.t('blockFields.testDepthOrthogonalToDepthDefaultsTo');
+        },
       },
       {
         key: 'keywords',
-        label: 'Keywords',
+        get label() {
+          return uiI18n.t('blockFields.keywords');
+        },
         kind: 'csv',
         placeholder: 'mvp, minimum viable',
-        help: 'Comma-separated natural-language triggers for auto-selection.',
+        get help() {
+          return uiI18n.t('blockFields.commaSeparatedNaturalLanguageTriggersForAuto');
+        },
       },
     ],
-    bodyLabel: 'Rationale',
-    bodyHelp: 'Why these stages run, why others skip.',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.rationale');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.whyTheseStagesRunWhyOthersSkip');
+    },
   },
   rule: {
     fields: [
       {
         key: 'layer',
-        label: 'Layer',
+        get label() {
+          return uiI18n.t('blockFields.layer');
+        },
         kind: 'text',
         placeholder: 'org | team | project | phase',
-        help: 'Chain: org → team → team-learnings → project → project-learnings → phase → stage; later layers win.',
+        get help() {
+          return uiI18n.t('blockFields.chainOrgTeamTeamLearningsProjectProject');
+        },
       },
       {
         key: 'phase',
-        label: 'Phase (when layer = phase)',
+        get label() {
+          return uiI18n.t('blockFields.phaseWhenLayerPhase');
+        },
         kind: 'text',
         placeholder: 'ideation | inception | construction | operation',
-        help: 'A phase rule attaches to every stage in that phase.',
+        get help() {
+          return uiI18n.t('blockFields.aPhaseRuleAttachesToEveryStage');
+        },
       },
       {
         key: 'pairing',
-        label: 'Paired sensor',
+        get label() {
+          return uiI18n.t('blockFields.pairedSensor');
+        },
         kind: 'text',
         placeholder: 'required-sections | feedforward-only',
-        help: 'Optional. Binds this rule (feedforward) to a sensor (feedback), or "feedforward-only".',
+        get help() {
+          return uiI18n.t('blockFields.optionalBindsThisRuleFeedforwardToA');
+        },
       },
     ],
-    bodyLabel: 'Constraint',
-    bodyHelp: 'The constraint text and its rationale.',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.constraint');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.theConstraintTextAndItsRationale');
+    },
   },
   sensor: {
     fields: [
       {
         key: 'command',
-        label: 'Command',
+        get label() {
+          return uiI18n.t('blockFields.command');
+        },
         kind: 'text',
         placeholder: 'bun {{HARNESS_DIR}}/tools/aidlc-sensor-linter.ts',
-        help: 'How the deterministic check is run. AI-DLC sensors are TypeScript run via Bun. (The LLM-judged half of verification is a stage reviewer, not a sensor.)',
+        get help() {
+          return uiI18n.t('blockFields.howTheDeterministicCheckIsRunAI');
+        },
       },
-      { key: 'severity', label: 'Severity', kind: 'text', placeholder: 'advisory' },
-      { key: 'runtime', label: 'Runtime', kind: 'text', placeholder: 'bun' },
-      { key: 'matches', label: 'Matches (glob)', kind: 'text', placeholder: '**/*.{ts,js}' },
+      {
+        key: 'severity',
+        get label() {
+          return uiI18n.t('blockFields.severity');
+        },
+        kind: 'text',
+        placeholder: 'advisory',
+      },
+      {
+        key: 'runtime',
+        get label() {
+          return uiI18n.t('settings.runtime');
+        },
+        kind: 'text',
+        placeholder: 'bun',
+      },
+      {
+        key: 'matches',
+        get label() {
+          return uiI18n.t('blockFields.matchesGlob');
+        },
+        kind: 'text',
+        placeholder: '**/*.{ts,js}',
+      },
       {
         key: 'category',
-        label: 'Category',
+        get label() {
+          return uiI18n.t('toolsRegistry.category');
+        },
         kind: 'text',
         placeholder: 'code-quality | document-shape',
       },
-      { key: 'timeoutSeconds', label: 'Timeout (seconds)', kind: 'text', placeholder: '30' },
+      {
+        key: 'timeoutSeconds',
+        get label() {
+          return uiI18n.t('blockFields.timeoutSeconds');
+        },
+        kind: 'text',
+        placeholder: '30',
+      },
     ],
-    bodyLabel: 'Manifest',
-    bodyHelp: 'The sensor manifest prose (what it checks, failure mode). Stored in S3.',
-    scriptLabel: 'Script',
-    scriptHelp: 'The check script (TypeScript) the command above runs. Stored in S3.',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.manifest');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.theSensorManifestProseWhatItChecks');
+    },
+    get scriptLabel() {
+      return uiI18n.t('blockFields.script');
+    },
+    get scriptHelp() {
+      return uiI18n.t('blockFields.theCheckScriptTypeScriptTheCommandAbove');
+    },
   },
   knowledge: {
     fields: [
       {
         key: 'tier',
-        label: 'Tier',
+        get label() {
+          return uiI18n.t('blockFields.tier');
+        },
         kind: 'text',
         placeholder: 'methodology | team',
-        help: 'methodology ships in the baseline; team is accrued per-project.',
+        get help() {
+          return uiI18n.t('blockFields.methodologyShipsInTheBaselineTeamIs');
+        },
       },
       {
         key: 'agentRef',
-        label: 'Agent',
+        get label() {
+          return uiI18n.t('settings.agent');
+        },
         kind: 'text',
         placeholder: 'aidlc-product-agent | shared',
-        help: 'The agent this knowledge attaches to, or "shared" for the cross-cutting corpus.',
+        get help() {
+          return uiI18n.t('blockFields.theAgentThisKnowledgeAttachesToOr');
+        },
       },
     ],
-    bodyLabel: 'Document',
-    bodyHelp: 'Markdown reference loaded by agents on activation.',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.document');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.markdownReferenceLoadedByAgentsOnActivation');
+    },
   },
   artifact: {
     fields: [
       {
         key: 'terminal',
-        label: 'Terminal',
+        get label() {
+          return uiI18n.t('blockFields.terminal');
+        },
         kind: 'text',
         placeholder: 'true | false',
-        help: 'A terminal artifact is a deliberate end-of-flow output no stage consumes.',
+        get help() {
+          return uiI18n.t('blockFields.aTerminalArtifactIsADeliberateEnd');
+        },
       },
     ],
-    bodyLabel: 'Notes',
-    bodyHelp: 'Optional notes on the artifact and its shape.',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.notes');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.optionalNotesOnTheArtifactAndIts');
+    },
   },
   skill: {
     fields: [
       {
         key: 'argumentHint',
-        label: 'Argument hint',
+        get label() {
+          return uiI18n.t('blockFields.argumentHint');
+        },
         kind: 'text',
         placeholder: '"" | <stage-slug>',
-        help: 'Hint shown for the slash-command argument when the skill is invoked.',
+        get help() {
+          return uiI18n.t('blockFields.hintShownForTheSlashCommandArgument');
+        },
       },
       {
         key: 'userInvocable',
-        label: 'User-invocable',
+        get label() {
+          return uiI18n.t('blockFields.userInvocable');
+        },
         kind: 'text',
         placeholder: 'true | false',
-        help: 'Whether the user can invoke this skill directly as a slash command.',
+        get help() {
+          return uiI18n.t('blockFields.whetherTheUserCanInvokeThisSkill');
+        },
       },
       {
         key: 'classification',
-        label: 'Classification',
+        get label() {
+          return uiI18n.t('blockFields.classification');
+        },
         kind: 'text',
         placeholder: 'read-only',
-        help: 'Side-effect class, e.g. read-only (never mutates workflow state or emits audit events).',
+        get help() {
+          return uiI18n.t('blockFields.sideEffectClassEGReadOnly');
+        },
       },
     ],
-    bodyLabel: 'Instructions',
-    bodyHelp: 'The runner-pack instructions (SKILL.md body).',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.instructions');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.theRunnerPackInstructionsSKILLMdBody');
+    },
   },
   template: {
     fields: [],
-    bodyLabel: 'Template',
-    bodyHelp: 'The scaffold template body, including any {{SLOT:…}} placeholders.',
+    get bodyLabel() {
+      return uiI18n.t('blockFields.template');
+    },
+    get bodyHelp() {
+      return uiI18n.t('blockFields.theScaffoldTemplateBodyIncludingAnySLOT');
+    },
   },
 };

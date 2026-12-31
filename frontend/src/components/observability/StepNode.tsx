@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
 export interface StageStep {
@@ -27,6 +28,7 @@ export function StepNode({
   mandatoryBg,
   conditionalBg,
 }: Props) {
+  const { t: translate } = useTranslation();
   return (
     <div
       className={cn(
@@ -71,7 +73,13 @@ export function StepNode({
                 : 'text-yellow-600 dark:text-yellow-400',
         )}
       >
-        {isDone ? '✓ Done' : isSkipped ? '— Skipped' : step.mandatory ? 'MANDATORY' : 'CONDITIONAL'}
+        {isDone
+          ? translate('stepNode.done')
+          : isSkipped
+            ? translate('stepNode.skipped')
+            : step.mandatory
+              ? translate('stepNode.mandatory')
+              : translate('stepNode.conditional')}
       </span>
       {isActive && (
         <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-agent-running animate-ping" />

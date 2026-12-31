@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { artifactReference } from '@/contexts/artifactContent';
 import { useState } from 'react';
@@ -48,16 +50,17 @@ const ACTIVE_QEDIT_STATES = new Set(['PLANNING', 'AWAITING_APPROVAL', 'APPLYING'
 export function useArtifactEditability(artifact: IntentArtifact): string | null {
   const { detail, stageAccess } = useIntent();
   const { readOnly } = useSpacePermissions();
-  if (readOnly) return 'You have view-only access to this space.';
+  if (readOnly) return uiI18n.t('discussionPanel.youHaveViewOnlyAccessToThis');
   if (!stageAccess(artifact.createdByStageInstanceId)?.decide)
-    return 'You need decision permission for this stage to edit the document.';
-  if (artifact.supersededAt) return 'Superseded by a rewind — edit its replacement instead';
+    return uiI18n.t('artifactEditControls.youNeedDecisionPermissionForThisStage');
+  if (artifact.supersededAt)
+    return uiI18n.t('artifactEditControls.supersededByARewindEditItsReplacement');
   const status = detail?.intent.status;
   if (status && !EDITABLE_INTENT_STATUSES.has(status)) {
-    return `The run is ${status} — wait for the stage to park or finish before editing`;
+    return uiI18n.t('artifactEditControls.theRunIsStatusWaitForThe', { status });
   }
   if ((detail?.quorumEdits ?? []).some((q) => ACTIVE_QEDIT_STATES.has(q.state))) {
-    return 'A Quorum edit is in progress for this intent';
+    return uiI18n.t('artifactEditControls.aQuorumEditIsInProgressFor');
   }
   return null;
 }
@@ -70,6 +73,7 @@ export function ArtifactStaleBadge({
   artifact: IntentArtifact;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const { projectId, intentId, reload, stageAccess } = useIntent();
   const { readOnly: spaceReadOnly } = useSpacePermissions();
   const readOnly = spaceReadOnly || !stageAccess(artifact.createdByStageInstanceId)?.decide;
@@ -101,13 +105,13 @@ export function ArtifactStaleBadge({
               className="border-agent-waiting/50 bg-agent-waiting/10 font-normal text-agent-waiting-fg"
             >
               <TriangleAlert aria-hidden="true" />
-              possibly stale
+              {t('artifactEditControls.possiblyStale')}
             </Badge>
           </TooltipTrigger>
           <TooltipContent className="max-w-72 text-xs">
-            An upstream document was edited after this artifact was derived from it
-            {artifact.staleSince ? ` (${new Date(artifact.staleSince).toLocaleString()})` : ''}.
-            Review it, then mark it verified — or update it (a new edit clears the marker too).
+            {t('artifactEditControls.anUpstreamDocumentWasEditedAfterThis')}
+            {artifact.staleSince ? ` (${new Date(artifact.staleSince).toLocaleString()})` : ''}
+            {uiI18n.t('artifactEditControls.reviewItThenMarkItVerifiedOr')}
           </TooltipContent>
         </Tooltip>
         <Tooltip>
@@ -124,11 +128,11 @@ export function ArtifactStaleBadge({
               }}
             >
               {!verifying && <ShieldCheck aria-hidden="true" />}
-              Mark verified
+              {t('artifactEditControls.markVerified')}
             </Button>
           </TooltipTrigger>
           <TooltipContent className="text-xs">
-            Reviewed — still valid despite the upstream edit
+            {t('artifactEditControls.reviewedStillValidDespiteTheUpstreamEdit')}
           </TooltipContent>
         </Tooltip>
       </span>
@@ -146,6 +150,7 @@ export function ArtifactEditControls({
   onStartEdit: () => void;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const { projectId, intentId, reload } = useIntent();
   const blocked = useArtifactEditability(artifact);
 
@@ -181,7 +186,7 @@ export function ArtifactEditControls({
     setError(null);
     const data = await loadImpact();
     if (!data) {
-      setError('Could not load the impact data — try again');
+      setError(t('artifactEditControls.couldNotLoadTheImpactDataTry'));
       return;
     }
     setWarningOpen(true);
@@ -202,7 +207,9 @@ export function ArtifactEditControls({
       setChangeDescription('');
       await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start the Quorum edit');
+      setError(
+        err instanceof Error ? err.message : t('artifactEditControls.failedToStartTheQuorumEdit'),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -222,7 +229,7 @@ export function ArtifactEditControls({
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6"
-                aria-label="Edit document"
+                aria-label={t('artifactEditControls.editDocument')}
                 disabled={Boolean(blocked) || impactLoading}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -237,7 +244,9 @@ export function ArtifactEditControls({
               </Button>
             </span>
           </TooltipTrigger>
-          <TooltipContent className="text-xs">{blocked ?? 'Edit this document'}</TooltipContent>
+          <TooltipContent className="text-xs">
+            {blocked ?? t('artifactEditControls.editThisDocument')}
+          </TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -246,7 +255,7 @@ export function ArtifactEditControls({
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6"
-                aria-label="Edit with Quorum"
+                aria-label={t('artifactEditControls.editWithQuorum')}
                 disabled={Boolean(blocked)}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -259,7 +268,7 @@ export function ArtifactEditControls({
             </span>
           </TooltipTrigger>
           <TooltipContent className="text-xs">
-            {blocked ?? 'Edit with Quorum — it plans and applies the downstream updates too'}
+            {blocked ?? t('artifactEditControls.editWithQuorumItPlansAndApplies')}
           </TooltipContent>
         </Tooltip>
         {error && (
@@ -274,23 +283,22 @@ export function ArtifactEditControls({
             <DialogHeader className="text-left">
               <DialogTitle className="flex items-center gap-2 text-base">
                 <TriangleAlert className="h-4 w-4 text-agent-waiting" />
-                This document has been consumed downstream
+                {t('artifactEditControls.thisDocumentHasBeenConsumedDownstream')}
               </DialogTitle>
               <DialogDescription asChild>
                 <div className="space-y-3 pt-1 text-left text-sm">
                   {consumedBy.length === 0 && downstream.length === 0 ? (
-                    <p>
-                      No other work depends on this document yet. You can edit it directly; later
-                      stages will read the new version.
-                    </p>
+                    <p>{t('artifactEditControls.noOtherWorkDependsOnThisDocument')}</p>
                   ) : (
                     <>
                       {consumedBy.length > 0 && (
                         <ImpactList
                           title={
                             consumedBy.length === 1
-                              ? 'One stage used it as input'
-                              : `${consumedBy.length} stages used it as input`
+                              ? t('artifactEditControls.oneStageUsedItAsInput')
+                              : uiI18n.t('artifactEditControls.lengthStagesUsedItAsInput', {
+                                  length: consumedBy.length,
+                                })
                           }
                           lines={consumedBy.map(describeConsumer)}
                         />
@@ -299,35 +307,46 @@ export function ArtifactEditControls({
                         <ImpactList
                           title={
                             downstream.length === 1
-                              ? 'One document was built from it'
-                              : `${downstream.length} documents were built from it`
+                              ? t('artifactEditControls.oneDocumentWasBuiltFromIt')
+                              : uiI18n.t('artifactEditControls.lengthDocumentsWereBuiltFromIt', {
+                                  length: downstream.length,
+                                })
                           }
                           lines={downstream.map(describeDownstream)}
                         />
                       )}
                       <p className="text-muted-foreground">
-                        Editing it directly leaves those documents behind: they will be marked{' '}
-                        <span className="font-medium text-foreground">possibly stale</span> until
-                        someone updates or verifies them. Quorum plans and applies the follow-up
-                        changes for you.
+                        {t('artifactEditControls.editingItDirectlyLeavesThoseDocumentsBehind')}{' '}
+                        <span className="font-medium text-foreground">
+                          {t('artifactEditControls.possiblyStale')}
+                        </span>{' '}
+                        {t('artifactEditControls.untilSomeoneUpdatesOrVerifiesThemQuorum')}
                       </p>
                     </>
                   )}
                   <TechnicalDetails
                     items={[
-                      { label: 'Document id', value: artifact.id, copy: true },
                       {
-                        label: 'Consuming stages',
+                        label: t('artifactEditControls.documentId'),
+                        value: artifact.id,
+                        copy: true,
+                      },
+                      {
+                        label: t('artifactEditControls.consumingStages'),
                         value: consumedBy
                           .map((s) => `${s.stageId} (${s.via.join(' + ')})`)
                           .join(', '),
                         copy: consumedBy.length > 0,
                       },
                       {
-                        label: 'Downstream artifacts',
+                        label: t('artifactEditControls.downstreamArtifacts'),
                         value: downstream
-                          .map(
-                            (d) => `${d.id} (${d.via.join(', ').toLowerCase()}, depth ${d.depth})`,
+                          .map((d) =>
+                            uiI18n.t('artifactEditControls.idValueDepthDepth', {
+                              id: d.id,
+                              value: d.via.join(', ').toLowerCase(),
+                              depth: d.depth,
+                            }),
                           )
                           .join(', '),
                         copy: downstream.length > 0,
@@ -339,7 +358,7 @@ export function ArtifactEditControls({
             </DialogHeader>
             <DialogFooter className="gap-2 sm:gap-2">
               <Button variant="ghost" size="sm" onClick={() => setWarningOpen(false)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button
                 disabled={Boolean(blocked)}
@@ -352,7 +371,7 @@ export function ArtifactEditControls({
                 }}
               >
                 <Pencil className="h-3 w-3" />
-                Edit anyway
+                {t('artifactEditControls.editAnyway')}
               </Button>
               <Button
                 disabled={Boolean(blocked)}
@@ -364,7 +383,7 @@ export function ArtifactEditControls({
                 }}
               >
                 <Sparkles className="h-3 w-3" />
-                Edit with Quorum
+                {t('artifactEditControls.editWithQuorum')}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -376,26 +395,26 @@ export function ArtifactEditControls({
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-base">
                 <Sparkles className="h-4 w-4" />
-                Edit with Quorum
+                {t('artifactEditControls.editWithQuorum')}
               </DialogTitle>
               <DialogDescription className="text-left text-xs">
-                Describe the change to “{artifact.title || artifact.id}”. Quorum analyzes every
-                downstream artifact, proposes an update plan for your approval, and then applies it
-                — keeping the derived documents consistent.
+                {t('artifactEditControls.describeTheChangeTo')}
+                {artifact.title || artifact.id}
+                {t('artifactEditControls.quorumAnalyzesEveryDownstreamArtifactProposesAn')}
               </DialogDescription>
             </DialogHeader>
             <Textarea
               disabled={Boolean(blocked)}
               value={changeDescription}
               onChange={(e) => setChangeDescription(e.target.value)}
-              placeholder="e.g. Reposition the product for the EU market instead of the US market; adjust the competitor list accordingly…"
+              placeholder={t('artifactEditControls.eGRepositionTheProductForThe')}
               rows={5}
               className="text-sm"
             />
             {error && <p className="text-xs text-destructive">{error}</p>}
             <DialogFooter>
               <Button variant="ghost" size="sm" onClick={() => setQuorumOpen(false)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button
                 size="sm"
@@ -408,7 +427,7 @@ export function ArtifactEditControls({
                 ) : (
                   <Sparkles className="h-3 w-3" />
                 )}
-                Ask Quorum to plan the edit
+                {t('artifactEditControls.askQuorumToPlanTheEdit')}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -420,16 +439,18 @@ export function ArtifactEditControls({
 
 function describeConsumer(stage: ArtifactImpactStage): string {
   const name = displayStageName(stage.stageId);
-  return stage.via.includes('read') ? `Read by ${name}` : `Listed as an input of ${name}`;
+  return stage.via.includes('read')
+    ? uiI18n.t('artifactEditControls.readByName', { name })
+    : uiI18n.t('artifactEditControls.listedAsAnInputOfName', { name });
 }
 
 function describeDownstream(item: ArtifactImpactDownstream): string {
   const name = item.title || humanizeSlug(item.artifactType ?? 'document');
   const onlyCites = item.via.length > 0 && item.via.every((v) => v.toUpperCase() === 'CITES');
   const qualifiers = [
-    onlyCites ? 'cites it' : null,
+    onlyCites ? uiI18n.t('artifactEditControls.citesIt') : null,
     item.depth > 1 ? 'indirectly' : null,
-    item.stale ? 'already marked possibly stale' : null,
+    item.stale ? uiI18n.t('artifactEditControls.alreadyMarkedPossiblyStale') : null,
   ].filter(Boolean);
   return qualifiers.length ? `${name} · ${qualifiers.join(' · ')}` : name;
 }

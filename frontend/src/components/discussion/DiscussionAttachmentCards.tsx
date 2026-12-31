@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -62,6 +63,7 @@ function AttachmentCard({
   messageId: string;
   attachment: DiscussionAttachment;
 }) {
+  const { t } = useTranslation();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
@@ -73,9 +75,9 @@ function AttachmentCard({
     attachment.kind === 'file' &&
     ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(attachment.mimeType);
   const artifactStatus = [
-    artifact?.hasNewerVersion && 'Newer version available',
-    artifact?.sourceAvailable === false && 'No current artifact version',
-    artifact?.available === false && 'This version is no longer available',
+    artifact?.hasNewerVersion && t('discussionAttachmentCards.newerVersionAvailable'),
+    artifact?.sourceAvailable === false && t('discussionAttachmentCards.noCurrentArtifactVersion'),
+    artifact?.available === false && t('discussionAttachmentCards.thisVersionIsNoLongerAvailable'),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -131,7 +133,9 @@ function AttachmentCard({
         }
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'File access failed');
+      setError(
+        reason instanceof Error ? reason.message : t('discussionAttachmentCards.fileAccessFailed'),
+      );
     } finally {
       setBusy(false);
     }
@@ -145,8 +149,8 @@ function AttachmentCard({
         aria-busy={busy}
         aria-label={
           attachment.kind === 'artifact'
-            ? `View shared version: ${attachment.title}`
-            : `${image ? 'Preview' : 'Download'} ${attachment.filename}`
+            ? t('discussionAttachmentCards.viewSharedVersionTitle', { title: attachment.title })
+            : `${image ? t('aidlcReleasesTab.preview') : t('discussionAttachmentCards.download')} ${attachment.filename}`
         }
         onClick={() => void run(image ? 'preview' : 'download')}
       >
@@ -190,7 +194,9 @@ function AttachmentCard({
             </DialogTitle>
             <DialogDescription>
               {attachment.kind === 'artifact'
-                ? `Shared artifact version ${attachment.versionId}`
+                ? t('discussionAttachmentCards.sharedArtifactVersionVersionId', {
+                    versionId: attachment.versionId,
+                  })
                 : attachment.mimeType}
             </DialogDescription>
           </DialogHeader>
@@ -200,7 +206,7 @@ function AttachmentCard({
               alt={attachment.filename}
               className="max-w-full"
               onError={() =>
-                setError('Preview could not be loaded. Close and reopen it to refresh access.')
+                setError(t('discussionAttachmentCards.previewCouldNotBeLoadedCloseAnd'))
               }
             />
           )}
@@ -209,13 +215,19 @@ function AttachmentCard({
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 skipHtml
-                components={{ img: ({ alt }) => <span>{alt || 'Image reference'}</span> }}
+                components={{
+                  img: ({ alt }) => (
+                    <span>{alt || t('discussionAttachmentCards.imageReference')}</span>
+                  ),
+                }}
               >
                 {artifact.content}
               </ReactMarkdown>
             </div>
           )}
-          {artifact?.available === false && <p>This artifact version is no longer available.</p>}
+          {artifact?.available === false && (
+            <p>{t('discussionAttachmentCards.thisArtifactVersionIsNoLongerAvailable')}</p>
+          )}
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}
@@ -224,7 +236,7 @@ function AttachmentCard({
           {image && (
             <DialogFooter>
               <Button type="button" size="sm" disabled={busy} onClick={() => void run('download')}>
-                <Download aria-hidden="true" /> Download
+                <Download aria-hidden="true" /> {t('discussionAttachmentCards.download')}
               </Button>
             </DialogFooter>
           )}

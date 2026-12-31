@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -11,6 +13,7 @@ export function SpaceStageRoleSwitch({
   projectId: string;
   canManage: boolean;
 }) {
+  const { t } = useTranslation();
   const [setting, setSetting] = useState<SpaceStageRoleEnforcement | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -22,7 +25,7 @@ export function SpaceStageRoleSwitch({
         if (active) setSetting(value);
       },
       () => {
-        if (active) setError('Could not load business role enforcement.');
+        if (active) setError(uiI18n.t('spaceStageRoleSwitch.couldNotLoadBusinessRoleEnforcement'));
       },
     );
     return () => {
@@ -36,7 +39,7 @@ export function SpaceStageRoleSwitch({
     try {
       setSetting(await projectsService.setStageRoleEnforcement(projectId, override));
     } catch {
-      setError('Could not save business role enforcement.');
+      setError(t('spaceStageRoleSwitch.couldNotSaveBusinessRoleEnforcement'));
     } finally {
       setSaving(false);
     }
@@ -49,12 +52,12 @@ export function SpaceStageRoleSwitch({
           <div className="flex items-start justify-between gap-4">
             <div>
               <label htmlFor="space-enforce-stage-roles" className="text-sm font-medium">
-                Enforce business roles
+                {t('stageRoleEnforcementSwitch.enforceBusinessRoles')}
               </label>
               <p id="space-stage-roles-description" className="text-xs text-muted-foreground">
                 {setting.enforceStageRoles
-                  ? 'Stage responsibilities determine who can edit and decide in this space'
-                  : 'Space Owners and Members can answer and approve stage questions'}
+                  ? t('spaceStageRoleSwitch.stageResponsibilitiesDetermineWhoCanEditAnd')
+                  : t('spaceStageRoleSwitch.spaceOwnersAndMembersCanAnswerAnd')}
               </p>
             </div>
             <Switch
@@ -74,7 +77,7 @@ export function SpaceStageRoleSwitch({
               disabled={saving}
               onClick={() => save(null)}
             >
-              Use platform default
+              {t('spaceStageRoleSwitch.usePlatformDefault')}
             </Button>
           )}
         </>

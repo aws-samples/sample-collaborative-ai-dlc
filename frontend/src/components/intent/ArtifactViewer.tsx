@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { artifactReference } from '@/contexts/artifactContent';
 import { useState } from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -45,6 +47,7 @@ export function ArtifactViewer({
   /** Retries a body that failed to load. */
   onRetryContent?: () => void;
 }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
 
@@ -80,9 +83,9 @@ export function ArtifactViewer({
                 <Badge
                   variant="outline"
                   className="bg-muted px-1.5 py-0 text-2xs text-muted-foreground"
-                  title="Superseded by a rewind — the re-run will update or replace it"
+                  title={t('artifactViewer.supersededByARewindTheReRun')}
                 >
-                  superseded
+                  {t('artifactViewer.superseded')}
                 </Badge>
               )}
               <ArtifactStaleBadge artifact={artifact} />
@@ -92,10 +95,10 @@ export function ArtifactViewer({
               {artifact.editedAt && (
                 <>
                   {' '}
-                  · edited by{' '}
+                  {t('artifactViewer.editedBy')}{' '}
                   {artifact.editOrigin === 'quorum'
                     ? 'Quorum'
-                    : artifact.editedByName || 'a member'}{' '}
+                    : artifact.editedByName || uiI18n.t('common.aMember')}{' '}
                   {new Date(artifact.editedAt).toLocaleString()}
                 </>
               )}
@@ -139,7 +142,7 @@ export function ArtifactViewer({
                 <ChevronDown
                   className={cn('h-3 w-3 transition-transform', expanded && 'rotate-180')}
                 />
-                {expanded ? 'Show less' : 'Show more'}
+                {expanded ? t('work.less') : t('artifactViewer.showMore')}
               </Button>
             )}
           </>

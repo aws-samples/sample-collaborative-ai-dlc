@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Conversation language (#784) — client-side mirror of the backend's
 // lambda/shared/conversation-language.js normalization, for live preview and
 // pre-submit validation. The backend remains the authority: it re-resolves the
@@ -38,19 +39,20 @@ export const resolveConversationLanguage = (
   const trimmed = raw.trim();
   if (!trimmed) return { value: null };
   if (trimmed.length > MAX_TAG_LENGTH) {
-    return { error: `Must be at most ${MAX_TAG_LENGTH} characters` };
+    return { error: uiI18n.t('conversationLanguage.mustBeAtMostMAXTAGLENGTH', { MAX_TAG_LENGTH }) };
   }
   let tag: string | undefined;
   try {
     [tag] = Intl.getCanonicalLocales(trimmed);
   } catch {
-    return { error: `"${trimmed}" is not a well-formed BCP 47 language tag` };
+    return { error: uiI18n.t('conversationLanguage.trimmedIsNotAWellFormedBCP', { trimmed }) };
   }
   if (!tag || !CANONICAL_TAG_PATTERN.test(tag)) {
-    return { error: 'Use a language[-Script][-Region] tag such as "ko", "ja" or "pt-BR"' };
+    return { error: uiI18n.t('conversationLanguage.useALanguageScriptRegionTagSuch') };
   }
   const englishName = NON_LANGUAGE_CODES.has(tag.split('-')[0]) ? null : displayName(tag, 'en');
-  if (!englishName) return { error: `"${tag}" does not name a known language` };
+  if (!englishName)
+    return { error: uiI18n.t('conversationLanguage.tagDoesNotNameAKnownLanguage', { tag }) };
   const nativeName = displayName(tag, tag) ?? englishName;
   return { value: { tag, englishName, nativeName } };
 };

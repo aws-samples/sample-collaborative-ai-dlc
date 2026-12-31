@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useMemo } from 'react';
 import { useObservabilityContext } from './ObservabilityLayout';
 import { effectiveSprintStatus, effectiveIntentStatus } from '@/lib/sprintStatus';
@@ -15,8 +16,13 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { AlertCircle, RefreshCw, Zap } from 'lucide-react';
 
 function DashboardSkeleton() {
+  const { t } = useTranslation();
   return (
-    <div className="space-y-6" aria-busy="true" aria-label="Loading observability data">
+    <div
+      className="space-y-6"
+      aria-busy="true"
+      aria-label={t('observabilityDashboard.loadingObservabilityData')}
+    >
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {[0, 1, 2].map((i) => (
           <div key={i} className="rounded-xl border border-border p-4 space-y-3">
@@ -36,6 +42,7 @@ function DashboardSkeleton() {
 }
 
 export default function ObservabilityDashboard() {
+  const { t } = useTranslation();
   const {
     filtered,
     projectsLoading,
@@ -80,20 +87,20 @@ export default function ObservabilityDashboard() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <h1 className="text-lg font-bold tracking-tight">Observability</h1>
+          <h1 className="text-lg font-bold tracking-tight">{t('navigation.observability')}</h1>
           {activeCount > 0 && (
             <Badge
               variant="outline"
               className="gap-1 text-[10px] bg-agent-running/10 text-agent-running border-agent-running/30"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-agent-running animate-pulse" />
-              {activeCount} active
+              {activeCount} {t('observabilityDashboard.active')}
             </Badge>
           )}
         </div>
         <Button variant="outline" size="sm" className="gap-1.5 h-7" onClick={() => refresh()}>
           <RefreshCw className="h-3 w-3" />
-          Refresh
+          {t('common.refresh')}
         </Button>
       </div>
 
@@ -101,12 +108,14 @@ export default function ObservabilityDashboard() {
         <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-6 flex flex-col items-center gap-3 text-center">
           <AlertCircle className="h-6 w-6 text-destructive" />
           <div>
-            <p className="text-sm font-medium">Couldn't load observability data</p>
+            <p className="text-sm font-medium">
+              {t('observabilityDashboard.couldnTLoadObservabilityData')}
+            </p>
             <p className="text-xs text-muted-foreground mt-1">{projectsError}</p>
           </div>
           <Button variant="outline" size="sm" className="gap-1.5" onClick={() => refresh()}>
             <RefreshCw className="h-3 w-3" />
-            Retry
+            {t('common.retry')}
           </Button>
         </div>
       ) : projectsLoading && filtered.length === 0 ? (
@@ -121,7 +130,7 @@ export default function ObservabilityDashboard() {
                 <div className="flex items-center gap-2">
                   <Zap className="h-3 w-3 text-muted-foreground" />
                   <span className="text-xs font-bold tracking-wider text-muted-foreground uppercase">
-                    Live Activity
+                    {t('iterationDetailView.liveActivity')}
                   </span>
                 </div>
               </CardHeader>
@@ -130,10 +139,12 @@ export default function ObservabilityDashboard() {
                   <ActivityFeed events={activityFeed} projectNames={projectNames} />
                 ) : activeCount > 0 ? (
                   <p className="text-xs text-muted-foreground/50 italic text-center">
-                    Listening for agent events…
+                    {t('observabilityDashboard.listeningForAgentEvents')}
                   </p>
                 ) : (
-                  <p className="text-sm text-muted-foreground text-center">No recent activity.</p>
+                  <p className="text-sm text-muted-foreground text-center">
+                    {t('observabilityDashboard.noRecentActivity')}
+                  </p>
                 )}
               </CardContent>
             </Card>

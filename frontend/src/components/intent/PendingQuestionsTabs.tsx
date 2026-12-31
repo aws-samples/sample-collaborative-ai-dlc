@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useId, useRef } from 'react';
 import { FileCheck, FileQuestion, MoreHorizontal } from 'lucide-react';
 import type { IntentGate } from '@/services/intents';
@@ -33,6 +35,7 @@ function QuestionsHeading({
   gate: IntentGate;
   questionCount: number;
 }) {
+  const { t } = useTranslation();
   const review = gate.kind === 'validation';
   const Icon = review ? FileCheck : FileQuestion;
   return (
@@ -40,13 +43,13 @@ function QuestionsHeading({
       id={id}
       aria-description={
         !review && questionCount
-          ? `${questionCount} question${questionCount === 1 ? '' : 's'}`
+          ? uiI18n.t('quantities.question', { count: questionCount })
           : undefined
       }
       className="flex items-center gap-2 text-sm font-semibold text-foreground"
     >
       <Icon aria-hidden="true" className="size-4 text-agent-waiting-fg" />
-      {review ? 'Review required' : 'Questions for you'}
+      {review ? t('toolsRegistry.reviewRequired') : t('pendingQuestionsTabs.questionsForYou')}
       {!review && questionCount > 0 && (
         <Badge aria-hidden="true" variant="secondary" className="h-4 shrink-0 px-1 text-[9px]">
           {questionCount}
@@ -68,8 +71,8 @@ export function gateTabLabel(gate: IntentGate): string {
       void parseError;
     }
   }
-  if (gate.kind === 'validation') return 'Review required';
-  return 'Approval required';
+  if (gate.kind === 'validation') return uiI18n.t('toolsRegistry.reviewRequired');
+  return uiI18n.t('gate.approvalRequired');
 }
 
 interface PendingQuestionsTabsProps {
@@ -107,6 +110,7 @@ export function PendingQuestionsTabs({
   gateStageName,
   revealValidationSignal = 0,
 }: PendingQuestionsTabsProps) {
+  const { t } = useTranslation();
   const headingId = useId();
   const selectedGate = gates.find((g) => g.humanTaskId === activeGateId) ?? gates[0] ?? null;
   const revealTarget = useRef({ gates, selectedGate, setSelectedId });
@@ -132,7 +136,7 @@ export function PendingQuestionsTabs({
   const regionProps = {
     id: PENDING_GATES_ANCHOR_ID,
     role: 'region' as const,
-    'aria-label': 'Pending questions',
+    'aria-label': t('pendingQuestionsTabs.pendingQuestions'),
   };
 
   if (gates.length === 1) {
@@ -161,7 +165,7 @@ export function PendingQuestionsTabs({
       {heading}
 
       <TabsList
-        aria-label="Pending questions"
+        aria-label={t('pendingQuestionsTabs.pendingQuestions')}
         className="h-10 max-w-full justify-start gap-1 overflow-x-auto bg-muted/60 p-1"
       >
         {visibleGates.map((gate) => {
@@ -192,7 +196,9 @@ export function PendingQuestionsTabs({
                 size="sm"
                 id={OVERFLOW_TRIGGER_ID}
                 className="h-8 shrink-0 gap-1 px-2 text-muted-foreground"
-                aria-label={`${overflowGates.length} more questions`}
+                aria-label={uiI18n.t('pendingQuestionsTabs.lengthMoreQuestions', {
+                  length: overflowGates.length,
+                })}
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
                     e.preventDefault();

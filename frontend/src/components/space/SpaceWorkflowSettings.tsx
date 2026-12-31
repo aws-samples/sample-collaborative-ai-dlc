@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -25,19 +26,20 @@ export function SpaceWorkflowSettings({
   onEnvironmentChange: (value: string) => void;
   disabled: boolean;
 }) {
+  const { t } = useTranslation();
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [environments, setEnvironments] = useState<ManagedEnvironment[]>([]);
   const [defaultId, setDefaultId] = useState<string>();
   const [loading, setLoading] = useState(true);
-  const [workflowError, setWorkflowError] = useState<string>();
-  const [environmentError, setEnvironmentError] = useState<string>();
+  const [workflowError, setWorkflowError] = useState(false);
+  const [environmentError, setEnvironmentError] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setWorkflowError(undefined);
-    setEnvironmentError(undefined);
+    setWorkflowError(false);
+    setEnvironmentError(false);
     Promise.allSettled([
       workflowsService.list(),
       environmentsService.list(true),
@@ -47,14 +49,12 @@ export function SpaceWorkflowSettings({
       if (workflowResult.status === 'fulfilled') {
         setWorkflows(workflowResult.value.workflows);
       } else {
-        setWorkflowError('Could not load workflows.');
+        setWorkflowError(true);
       }
       if (environmentResult.status === 'fulfilled') {
         setEnvironments(environmentResult.value);
       } else {
-        setEnvironmentError(
-          'Could not load environments. You can retry or use the platform default.',
-        );
+        setEnvironmentError(true);
       }
       if (defaultResult.status === 'fulfilled') setDefaultId(defaultResult.value.environmentId);
       setLoading(false);
@@ -75,7 +75,7 @@ export function SpaceWorkflowSettings({
     (environment) => environment.environmentId === defaultId,
   );
   const defaultName =
-    defaultEnvironment?.name ?? (defaultId === 'standard' ? 'Standard' : undefined);
+    defaultEnvironment?.name ?? (defaultId === 'standard' ? t('wizard.standard') : undefined);
   const selectedEnvironment = environments.find(
     (environment) => environment.environmentId === environmentId,
   );
@@ -86,16 +86,16 @@ export function SpaceWorkflowSettings({
       className="space-y-4 rounded-md border bg-card p-4"
     >
       <h3 id="workflow-settings-heading" className="text-sm font-medium">
-        Workflow settings
+        {t('wizard.settings')}
       </h3>
       <div className="space-y-1.5">
-        <Label htmlFor="space-workflow">Workflow</Label>
-        <p className="text-xs text-muted-foreground">
-          The method intents in this space follow. Choose the scope when creating an intent.
-        </p>
+        <Label htmlFor="space-workflow">{t('space.workflow')}</Label>
+        <p className="text-xs text-muted-foreground">{t('wizard.workflowHint')}</p>
         <Select value={workflowId} onValueChange={onWorkflowChange} disabled={disabled || loading}>
           <SelectTrigger id="space-workflow" aria-required="true">
-            <SelectValue placeholder={loading ? 'Loading…' : 'Select a workflow'} />
+            <SelectValue
+              placeholder={loading ? t('wizard.loadingOption') : t('wizard.selectWorkflow')}
+            />
           </SelectTrigger>
           <SelectContent>
             {workflows.map((workflow) => (
@@ -106,16 +106,12 @@ export function SpaceWorkflowSettings({
           </SelectContent>
         </Select>
         {!loading && !workflowError && workflows.length === 0 && (
-          <p className="text-xs text-muted-foreground">
-            No workflows are available. Ask a platform admin to publish one.
-          </p>
+          <p className="text-xs text-muted-foreground">{t('wizard.noWorkflows')}</p>
         )}
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor="space-environment">Environment</Label>
-        <p className="text-xs text-muted-foreground">
-          The published toolchain used by new intents. You can change it later in space settings.
-        </p>
+        <Label htmlFor="space-environment">{t('wizard.environment')}</Label>
+        <p className="text-xs text-muted-foreground">{t('wizard.environmentHint')}</p>
         <Select
           value={!environmentId || environmentId === defaultId ? '_default' : environmentId}
           onValueChange={(value) => onEnvironmentChange(value === '_default' ? '' : value)}
@@ -126,7 +122,7 @@ export function SpaceWorkflowSettings({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="_default">
-              {defaultName ? `${defaultName} (default)` : 'Platform default'}
+              {defaultName ? t('wizard.defaultName', { defaultName }) : t('wizard.default')}
             </SelectItem>
             {environments
               .filter((environment) => environment.environmentId !== defaultId)
@@ -153,11 +149,12 @@ export function SpaceWorkflowSettings({
               disabled={disabled || loading}
               onClick={() => setAttempt((value) => value + 1)}
             >
-              Retry
+              {t('common.retry')}
             </Button>
           }
         >
-          {workflowError} {environmentError}
+          {workflowError && t('wizard.workflowsError')}{' '}
+          {environmentError && t('wizard.environmentError')}
         </Alert>
       )}
     </section>

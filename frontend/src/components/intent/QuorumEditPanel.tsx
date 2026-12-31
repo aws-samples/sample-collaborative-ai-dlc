@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useMemo, useState } from 'react';
 import {
@@ -29,23 +31,42 @@ const ACTIVE_STATES = new Set(['PLANNING', 'AWAITING_APPROVAL', 'APPLYING']);
 const stateBadge = (state: QuorumEdit['state']) => {
   switch (state) {
     case 'PLANNING':
-      return { label: 'planning', className: 'bg-agent-running/10 text-agent-running' };
+      return {
+        label: uiI18n.t('quorumEditPanel.planningStatus'),
+        className: 'bg-agent-running/10 text-agent-running',
+      };
     case 'AWAITING_APPROVAL':
-      return { label: 'awaiting approval', className: 'bg-agent-waiting/10 text-agent-waiting' };
+      return {
+        label: uiI18n.t('quorumEditPanel.awaitingApproval'),
+        className: 'bg-agent-waiting/10 text-agent-waiting',
+      };
     case 'APPLYING':
-      return { label: 'applying', className: 'bg-agent-running/10 text-agent-running' };
+      return {
+        label: uiI18n.t('quorumEditPanel.applyingStatus'),
+        className: 'bg-agent-running/10 text-agent-running',
+      };
     case 'SUCCEEDED':
-      return { label: 'applied', className: 'bg-agent-success/10 text-agent-success' };
+      return {
+        label: uiI18n.t('quorumEditPanel.appliedStatus'),
+        className: 'bg-agent-success/10 text-agent-success',
+      };
     case 'FAILED':
-      return { label: 'failed', className: 'bg-destructive/10 text-destructive' };
+      return {
+        label: uiI18n.t('intentActivityPanel.failed'),
+        className: 'bg-destructive/10 text-destructive',
+      };
     case 'REJECTED':
-      return { label: 'rejected', className: 'bg-muted text-muted-foreground' };
+      return {
+        label: uiI18n.t('quorumEditPanel.rejectedStatus'),
+        className: 'bg-muted text-muted-foreground',
+      };
     default:
       return { label: state.toLowerCase(), className: 'bg-muted text-muted-foreground' };
   }
 };
 
 export function QuorumEditPanel() {
+  const { t } = useTranslation();
   const { detail } = useIntent();
   const sessions = detail?.quorumEdits ?? [];
   const [showHistory, setShowHistory] = useState(false);
@@ -62,10 +83,10 @@ export function QuorumEditPanel() {
       <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2 text-sm">
           <Sparkles className="h-4 w-4" />
-          Quorum edits
+          {t('quorumEditPanel.quorumEdits')}
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Coordinated document edits: Quorum plans the downstream updates, you approve, it applies.
+          {t('quorumEditPanel.coordinatedDocumentEditsQuorumPlansTheDownstream')}
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -83,7 +104,7 @@ export function QuorumEditPanel() {
               <ChevronDown
                 className={cn('h-3 w-3 transition-transform', showHistory && 'rotate-180')}
               />
-              {terminal.length} past edit{terminal.length > 1 ? 's' : ''}
+              {terminal.length} {uiI18n.t('quantities.pastEditLabel', { count: terminal.length })}
             </Button>
             {showHistory && (
               <div className="mt-2 space-y-2">
@@ -100,6 +121,7 @@ export function QuorumEditPanel() {
 }
 
 function QuorumEditSession({ edit }: { edit: QuorumEdit }) {
+  const { t } = useTranslation();
   const badge = stateBadge(edit.state);
   return (
     <div className="rounded-md border p-3">
@@ -124,30 +146,36 @@ function QuorumEditSession({ edit }: { edit: QuorumEdit }) {
       {edit.state === 'AWAITING_APPROVAL' && <QuorumEditApproval edit={edit} />}
       {edit.state === 'SUCCEEDED' && (
         <p className="mt-2 text-xs text-agent-success">
-          Applied: target updated
+          {t('quorumEditPanel.appliedTargetUpdated')}
           {edit.updatedArtifactIds?.length
-            ? `, ${edit.updatedArtifactIds.length} downstream updated`
+            ? uiI18n.t('quorumEditPanel.lengthDownstreamUpdated', {
+                length: edit.updatedArtifactIds.length,
+              })
             : ''}
           {edit.verifiedArtifactIds?.length
-            ? `, ${edit.verifiedArtifactIds.length} verified unaffected`
+            ? uiI18n.t('quorumEditPanel.lengthVerifiedUnaffected', {
+                length: edit.verifiedArtifactIds.length,
+              })
             : ''}
           {edit.failedArtifactIds?.length ? (
             <span className="text-agent-waiting">
               {' '}
-              — {edit.failedArtifactIds.length} left stale (update failed)
+              &mdash; {edit.failedArtifactIds.length} {t('quorumEditPanel.leftStaleUpdateFailed')}
             </span>
           ) : null}
         </p>
       )}
       {edit.state === 'FAILED' && (
         <p className="mt-2 text-xs text-destructive">
-          Failed{edit.failureReason ? `: ${edit.failureReason}` : ''} — nothing beyond the reported
-          artifacts was changed.
+          {t('work.failed')}
+          {edit.failureReason ? `: ${edit.failureReason}` : ''}{' '}
+          {t('quorumEditPanel.nothingBeyondTheReportedArtifactsWasChanged')}
         </p>
       )}
       {edit.state === 'REJECTED' && (
         <p className="mt-2 text-xs text-muted-foreground">
-          Plan rejected by {edit.decidedByName || 'a member'} — nothing was changed.
+          {t('quorumEditPanel.planRejectedBy')} {edit.decidedByName || uiI18n.t('common.aMember')}{' '}
+          {t('quorumEditPanel.nothingWasChanged')}
         </p>
       )}
     </div>
@@ -157,6 +185,7 @@ function QuorumEditSession({ edit }: { edit: QuorumEdit }) {
 // Live progress: the qedit output pane (durable OUTPUT# seed + live
 // agent.output tail), exactly how stage transcripts render.
 function QuorumEditProgress({ editId }: { editId: string }) {
+  const { t } = useTranslation();
   const { outputBuffers, outputVersion, outputPaneStatus } = useIntent();
   const key = `qedit-${editId}`;
   useVisibleOutputPanes([key]);
@@ -168,11 +197,11 @@ function QuorumEditProgress({ editId }: { editId: string }) {
     <div className="mt-2 rounded-md border bg-muted/20 p-2">
       <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Loader2 className="h-3 w-3 animate-spin" />
-        Quorum is working…
+        {t('quorumEditPanel.quorumIsWorking')}
       </div>
       {(text.trim() || loading) && (
         <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground">
-          {text.trim() || 'Loading progress…'}
+          {text.trim() || t('quorumEditPanel.loadingProgress')}
         </pre>
       )}
     </div>
@@ -180,6 +209,7 @@ function QuorumEditProgress({ editId }: { editId: string }) {
 }
 
 function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
+  const { t } = useTranslation();
   const {
     projectId,
     intentId,
@@ -226,7 +256,7 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
       });
       await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Decision failed');
+      setError(err instanceof Error ? err.message : t('quorumEditPanel.decisionFailed'));
     } finally {
       setSubmitting(null);
     }
@@ -237,12 +267,12 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
       {edit.plan?.summary && <p className="text-xs">{edit.plan.summary}</p>}
       {items.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          No downstream artifacts are affected — approving updates only the target document.
+          {t('quorumEditPanel.noDownstreamArtifactsAreAffectedApprovingUpdates')}
         </p>
       ) : (
         <div
           role="region"
-          aria-label="Quorum artifact plan"
+          aria-label={t('quorumEditPanel.quorumArtifactPlan')}
           tabIndex={0}
           className="max-h-80 space-y-1.5 overflow-x-hidden overflow-y-auto overscroll-contain rounded-md border p-1.5 sm:max-h-96"
         >
@@ -274,7 +304,7 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
           ) : (
             <Check className="h-3 w-3" />
           )}
-          Approve & apply
+          {t('quorumEditPanel.approveApply')}
         </Button>
         <Button
           size="sm"
@@ -288,10 +318,10 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
           ) : (
             <X className="h-3 w-3" />
           )}
-          Reject
+          {t('gate.reject')}
         </Button>
         <span className="min-w-0 basis-full break-words text-[10px] text-muted-foreground/60 sm:basis-auto sm:flex-1">
-          Excluded artifacts keep their “possibly stale” marker.
+          {t('quorumEditPanel.excludedArtifactsKeepTheirPossiblyStaleMarker')}
         </span>
       </div>
     </div>
@@ -309,6 +339,7 @@ function PlanItemRow({
   onToggle: () => void;
   onPreview: () => void;
 }) {
+  const { t } = useTranslation();
   const isUpdate = item.action === 'update';
   const displayName = item.title || item.artifactId;
   const accessibleName =
@@ -328,7 +359,7 @@ function PlanItemRow({
           type="checkbox"
           checked={included}
           onChange={onToggle}
-          aria-label={`Include artifact ${accessibleName}`}
+          aria-label={t('quorumEditPanel.includeArtifactAccessibleName', { accessibleName })}
           className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary"
         />
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
@@ -348,16 +379,18 @@ function PlanItemRow({
               ) : (
                 <ShieldCheck className="h-2.5 w-2.5" />
               )}
-              {isUpdate ? 'update' : 'verify unaffected'}
+              {isUpdate
+                ? uiI18n.t('quantities.updateLabel', { count: 1 })
+                : uiI18n.t('quorumEditPanel.verifyUnaffected')}
             </Badge>
             {item.unassessed && (
               <Badge
                 variant="outline"
                 className="gap-1 border-agent-waiting/40 px-1.5 py-0 text-[10px] text-agent-waiting"
-                title="Quorum did not explicitly assess this closure member"
+                title={t('quorumEditPanel.quorumDidNotExplicitlyAssessThisClosure')}
               >
                 <TriangleAlert className="h-2.5 w-2.5" />
-                unassessed
+                {t('quorumEditPanel.unassessed')}
               </Badge>
             )}
           </span>
@@ -382,8 +415,8 @@ function PlanItemRow({
       <button
         type="button"
         className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label={`Preview artifact ${accessibleName}`}
-        title={`Preview ${accessibleName}`}
+        aria-label={t('quorumEditPanel.previewArtifactAccessibleName', { accessibleName })}
+        title={t('quorumEditPanel.previewAccessibleName', { accessibleName })}
         onClick={onPreview}
       >
         <Eye className="h-3.5 w-3.5" />

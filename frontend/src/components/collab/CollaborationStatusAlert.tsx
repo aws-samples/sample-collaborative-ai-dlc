@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -10,8 +12,12 @@ import type { YjsConnection } from '@/hooks/useYjsDocument';
 export const CONNECTING_HINT_AFTER_MS = 1500;
 
 const CONSEQUENCE = {
-  answers: "Answers can't be submitted until it reconnects.",
-  draft: "Edits to this draft can't be saved until it reconnects.",
+  get answers() {
+    return uiI18n.t('collaborationStatusAlert.answersCanTBeSubmittedUntilIt');
+  },
+  get draft() {
+    return uiI18n.t('collaborationStatusAlert.editsToThisDraftCanTBe');
+  },
 } as const;
 
 /**
@@ -34,6 +40,7 @@ export function CollaborationStatusAlert({
   context,
   className,
 }: CollaborationStatusAlertProps) {
+  const { t } = useTranslation();
   const [slow, setSlow] = useState(false);
   const [retryRequested, setRetryRequested] = useState(false);
   useReportCollaboration(connection);
@@ -60,7 +67,7 @@ export function CollaborationStatusAlert({
       <Alert
         tone="warning"
         live
-        title="Live collaboration is unavailable"
+        title={t('collaborationStatusAlert.liveCollaborationIsUnavailable')}
         className={cn(STACK_ACTION_BELOW_SM, className)}
         action={
           <Button
@@ -73,7 +80,7 @@ export function CollaborationStatusAlert({
               onRetry();
             }}
           >
-            Retry now
+            {t('collaborationStatusAlert.retryNow')}
           </Button>
         }
       >
@@ -91,7 +98,7 @@ export function CollaborationStatusAlert({
       className={cn('flex items-center gap-2 text-xs text-muted-foreground', className)}
     >
       <Loader2 aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
-      Connecting to live collaboration…
+      {t('collaborationStatusAlert.connectingToLiveCollaboration')}
     </p>
   );
 }

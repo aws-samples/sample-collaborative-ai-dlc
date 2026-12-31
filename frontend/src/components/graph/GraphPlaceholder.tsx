@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Loader2, Network, Sparkles } from 'lucide-react';
 
 const CENTERED = 'absolute inset-0 flex flex-col items-center justify-center gap-4';
@@ -17,10 +18,11 @@ export interface GraphPlaceholderProps {
  * that their layout is being arranged, or that there is nothing to show yet.
  */
 export function GraphPlaceholder({ loading, arranging, emptyState }: GraphPlaceholderProps) {
+  const { t } = useTranslation();
   if (loading || arranging) {
     const [title, detail] = loading
-      ? ['Loading graph', 'Fetching artifacts and relationships...']
-      : ['Arranging layout', 'Settling node positions...'];
+      ? [t('graphCanvas.loadingGraph'), t('graphCanvas.fetchingArtifactsAndRelationships')]
+      : [t('graphCanvas.arrangingLayout'), t('graphCanvas.settlingNodePositions')];
     return (
       <div className={`${CENTERED} z-30`}>
         <div className="relative">
@@ -44,9 +46,9 @@ export function GraphPlaceholder({ loading, arranging, emptyState }: GraphPlaceh
             <Sparkles className="h-10 w-10 text-muted-foreground/40" />
           </div>
           <div className="text-center max-w-xs">
-            <p className="text-sm font-semibold">No data yet</p>
+            <p className="text-sm font-semibold">{t('graphCanvas.noDataYet')}</p>
             <p className="text-xs text-muted-foreground mt-1">
-              The knowledge graph will appear here once data is available.
+              {t('graphCanvas.theKnowledgeGraphWillAppearHereOnce')}
             </p>
           </div>
         </>

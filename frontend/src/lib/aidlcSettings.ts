@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // The per-intent AI-DLC settings as the compose page knows them.
 //
 // `normalizeAidlcSettings` is the CLIENT HALF of the server's rule of the same
@@ -37,74 +38,126 @@ export interface AidlcSettingDefinition {
 export const AIDLC_SETTING_DEFINITIONS: AidlcSettingDefinition[] = [
   {
     key: 'guardPolicy',
-    label: 'Guard Policy',
-    description: 'What happens when someone edits an input a stage already approved.',
+    get label() {
+      return uiI18n.t('aidlcSettings.guardPolicy');
+    },
+    get description() {
+      return uiI18n.t('aidlcSettings.whatHappensWhenSomeoneEditsAnInput');
+    },
     options: [
       {
         value: 'strict',
-        label: 'Strict',
-        help: 'Editing an approved input reopens its approval, so it is approved again before the run moves on.',
+        get label() {
+          return uiI18n.t('aidlcSettings.strict');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.editingAnApprovedInputReopensItsApproval');
+        },
       },
       {
         value: 'relaxed',
-        label: 'Relaxed',
-        help: 'The run continues, and the gate shows a notice naming what changed since the approval.',
+        get label() {
+          return uiI18n.t('aidlcSettings.relaxed');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.theRunContinuesAndTheGateShows');
+        },
       },
       {
         value: 'off',
-        label: 'Off',
-        help: 'No reopen and no change notice. It never removes a human approval gate.',
+        get label() {
+          return uiI18n.t('aidlcSettings.off');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.noReopenAndNoChangeNoticeIt');
+        },
       },
     ],
   },
   {
     key: 'planApproval',
-    label: 'Plan Approval',
-    description: 'Whether the agent presents its implementation plan for approval before building.',
+    get label() {
+      return uiI18n.t('aidlcSettings.planApproval');
+    },
+    get description() {
+      return uiI18n.t('aidlcSettings.whetherTheAgentPresentsItsImplementationPlan');
+    },
     options: [
       {
         value: 'on',
-        label: 'On',
-        help: 'The agent asks for approval of its plan, and the stage cannot complete without it.',
+        get label() {
+          return uiI18n.t('aidlcSettings.on');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.theAgentAsksForApprovalOfIts');
+        },
       },
       {
         value: 'off',
-        label: 'Off',
-        help: 'The agent builds without presenting a plan. The stage still has its own approval gate.',
+        get label() {
+          return uiI18n.t('aidlcSettings.off');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.theAgentBuildsWithoutPresentingAPlan');
+        },
       },
     ],
   },
   {
     key: 'collaborators',
-    label: 'Collaborators',
-    description: 'Whether the stage’s support personas review the lead agent’s draft.',
+    get label() {
+      return uiI18n.t('aidlcSettings.collaborators');
+    },
+    get description() {
+      return uiI18n.t('aidlcSettings.whetherTheStageSSupportPersonasReview');
+    },
     options: [
       {
         value: 'on',
-        label: 'On',
-        help: 'Each support persona gets its own session and reviews the draft without seeing the others.',
+        get label() {
+          return uiI18n.t('aidlcSettings.on');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.eachSupportPersonaGetsItsOwnSession');
+        },
       },
       {
         value: 'off',
-        label: 'Off',
-        help: 'One session: the lead agent produces every output itself. Faster and cheaper, with no peer review.',
+        get label() {
+          return uiI18n.t('aidlcSettings.off');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.oneSessionTheLeadAgentProducesEvery');
+        },
       },
     ],
   },
   {
     key: 'existingCode',
-    label: 'Project type',
-    description: 'Whether this intent works on an existing codebase or starts from nothing.',
+    get label() {
+      return uiI18n.t('aidlcSettings.projectType');
+    },
+    get description() {
+      return uiI18n.t('aidlcSettings.whetherThisIntentWorksOnAnExisting');
+    },
     options: [
       {
         value: true,
-        label: 'Brownfield',
-        help: 'There is existing code to read, respect and extend.',
+        get label() {
+          return uiI18n.t('aidlcSettings.brownfield');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.thereIsExistingCodeToReadRespect');
+        },
       },
       {
         value: false,
-        label: 'Greenfield',
-        help: 'Nothing exists yet; the agents start from a clean slate.',
+        get label() {
+          return uiI18n.t('aidlcSettings.greenfield');
+        },
+        get help() {
+          return uiI18n.t('aidlcSettings.nothingExistsYetTheAgentsStartFrom');
+        },
       },
     ],
   },

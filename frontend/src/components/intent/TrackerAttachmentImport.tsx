@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   intentsService,
@@ -27,6 +29,7 @@ export function TrackerAttachmentImport({
   onBusyChange: (busy: boolean) => void;
   onImported: () => void;
 }) {
+  const { t } = useTranslation();
   const [results, setResults] = useState<Result[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -52,7 +55,10 @@ export function TrackerAttachmentImport({
         const discovery = await intentsService.trackerAttachments(projectId, intentId);
         if (!mounted.current) return;
         if (!discovery.attachments) {
-          setMessage(discovery.reason || 'Could not discover issue attachments.');
+          setMessage(
+            discovery.reason ||
+              uiI18n.t('trackerAttachmentImport.couldNotDiscoverIssueAttachments'),
+          );
           return;
         }
         const candidates = discovery.attachments;
@@ -80,7 +86,7 @@ export function TrackerAttachmentImport({
               reason:
                 error instanceof Error
                   ? error.message
-                  : 'Import failed. Retry to check whether the file arrived.',
+                  : uiI18n.t('trackerAttachmentImport.importFailedRetryToCheckWhetherThe'),
             };
           }
           if (!mounted.current) break;
@@ -92,7 +98,9 @@ export function TrackerAttachmentImport({
       } catch (error) {
         if (mounted.current)
           setMessage(
-            error instanceof Error ? error.message : 'Could not import issue attachments.',
+            error instanceof Error
+              ? error.message
+              : uiI18n.t('trackerAttachmentImport.couldNotImportIssueAttachments'),
           );
       } finally {
         running.current = false;
@@ -116,9 +124,14 @@ export function TrackerAttachmentImport({
   if (!busy && !message && unresolvedResults.length === 0) return null;
 
   return (
-    <div className="space-y-2 rounded-md border p-3" aria-label="Tracker attachment import">
+    <div
+      className="space-y-2 rounded-md border p-3"
+      aria-label={t('trackerAttachmentImport.trackerAttachmentImport')}
+    >
       <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-medium">Files from the source issue</span>
+        <span className="text-sm font-medium">
+          {t('trackerAttachmentImport.filesFromTheSourceIssue')}
+        </span>
         <Button
           type="button"
           variant="outline"
@@ -127,7 +140,11 @@ export function TrackerAttachmentImport({
           onClick={() => void run()}
         >
           {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-          {busy ? 'Importing…' : results.length ? 'Retry import' : 'Import attachments'}
+          {busy
+            ? t('trackerAttachmentImport.importing')
+            : results.length
+              ? t('trackerAttachmentImport.retryImport')
+              : t('trackerAttachmentImport.importAttachments')}
         </Button>
       </div>
       {message && (
@@ -139,7 +156,21 @@ export function TrackerAttachmentImport({
         <ul className="space-y-1 text-xs" aria-live="polite">
           {unresolvedResults.map((file) => (
             <li key={file.id}>
-              {file.filename}: {file.status === 'pending' ? 'not imported' : file.status}
+              {file.filename}:{' '}
+              {file.status === 'pending'
+                ? uiI18n.t('trackerAttachmentImport.notImported')
+                : uiI18n.resolvedLanguage === 'ja'
+                  ? t(
+                      (
+                        {
+                          importing: 'trackerAttachmentImport.importingStatus',
+                          imported: 'work.completed',
+                          skipped: 'status.skipped',
+                          failed: 'work.failed',
+                        } as const
+                      )[file.status],
+                    )
+                  : file.status}
               {'reason' in file && file.reason ? ` — ${file.reason}` : ''}
             </li>
           ))}

@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { L2Intelligence } from '../lib/observability/l2Intelligence';
 import { fetchProjectInfos } from '../lib/observability/fetchProjectInfos';
@@ -93,7 +94,7 @@ export function useObservability() {
           sprintId,
           projectName,
           reason: 'blocked_question',
-          message: 'Agent paused — waiting for human answer',
+          message: uiI18n.t('useObservability.agentPausedWaitingForHumanAnswer'),
           durationMs: 0,
           severity: 'critical',
         },
@@ -141,7 +142,9 @@ export function useObservability() {
                   sprintId,
                   projectName: info.project.name,
                   reason: 'idle',
-                  message: `No activity for ${Math.round(result.durationMs / 60000)} min`,
+                  message: uiI18n.t('useObservability.noActivityForValueMin', {
+                    value: Math.round(result.durationMs / 60000),
+                  }),
                   durationMs: result.durationMs,
                   severity: 'medium',
                 },
@@ -155,7 +158,7 @@ export function useObservability() {
       });
     } catch (e) {
       console.error('[Observability] projects fetch failed:', e);
-      setProjectsError(e instanceof Error ? e.message : 'Failed to load spaces');
+      setProjectsError(e instanceof Error ? e.message : uiI18n.t('browse.loadFailed'));
     } finally {
       setProjectsLoading(false);
     }

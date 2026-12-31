@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -25,7 +27,7 @@ export interface IntentRowProps {
 
 export function intentRowTitle(intent: Pick<Intent, 'title' | 'status'>): string {
   if (!isUntitledIntent(intent.title)) return intent.title as string;
-  return intent.status === 'DRAFT' ? 'Untitled draft' : 'Untitled intent';
+  return intent.status === 'DRAFT' ? uiI18n.t('intent.untitledDraft') : uiI18n.t('work.untitled');
 }
 
 /** Gates from an already-cached detail (idle/hover prefetch); never triggers a read. */
@@ -34,6 +36,7 @@ function useCachedGates(projectId: string, intentId: string, enabled: boolean) {
 }
 
 export function IntentRow({ projectId, intent, now, actions, deleting = false }: IntentRowProps) {
+  const { t } = useTranslation();
   // Same derivation as the intent header once its detail is cached (oldest
   // open gate); the summary alone carries no waiting age.
   const derived = useIntentStatus(projectId, intent, { now });
@@ -79,7 +82,7 @@ export function IntentRow({ projectId, intent, now, actions, deleting = false }:
           {deleting ? (
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
               <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
-              Deleting…
+              {t('space.deleting')}
             </span>
           ) : attention === 'resume' ? (
             <StatusPill kind="gate" status="resume_required" />

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -42,6 +43,7 @@ type DraftFile = {
 };
 
 export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps }: Props) {
+  const { t } = useTranslation();
   const [files, setFiles] = useState<DraftFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -96,7 +98,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
       } else {
         update(entry.id, {
           status: 'failed',
-          error: reason instanceof Error ? reason.message : 'Upload failed',
+          error: reason instanceof Error ? reason.message : t('discussionComposer.uploadFailed'),
         });
       }
     } finally {
@@ -122,13 +124,13 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
         selected.reduce((sum, file) => sum + file.size, 0) >
         10 * 1024 * 1024
     ) {
-      setError('A message can hold at most 20 files and 10 MiB combined.');
+      setError(t('discussionComposer.aMessageCanHoldAtMost20'));
       return;
     }
     const entries = selected.map((file) => ({
       id: `${draftId}.${crypto.randomUUID()}`,
       filename: file.name,
-      mimeType: attachmentType(file) || file.type || 'Unknown format',
+      mimeType: attachmentType(file) || file.type || t('discussionComposer.unknownFormat'),
       size: file.size,
       file,
       status: 'uploading' as const,
@@ -156,7 +158,9 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
           reason.status !== 409 ||
           reason.message !== 'File is already attached to a message'
         ) {
-          setError(reason instanceof Error ? reason.message : 'Could not remove file');
+          setError(
+            reason instanceof Error ? reason.message : t('discussionComposer.couldNotRemoveFile'),
+          );
           return;
         }
       }
@@ -201,10 +205,11 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
           <FileAttachmentMenu
             onPick={pick}
             disabled={inputProps.disabled || files.length >= 20}
-            inputLabel="Choose discussion"
+            inputLabel={t('discussionComposer.chooseDiscussion')}
           >
             <DropdownMenuItem onSelect={() => setPickerOpen(true)}>
-              <DiscussionAttachmentIcon type="artifact" /> Share existing artifact
+              <DiscussionAttachmentIcon type="artifact" />{' '}
+              {t('discussionComposer.shareExistingArtifact')}
             </DropdownMenuItem>
           </FileAttachmentMenu>
         }
@@ -216,7 +221,9 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
                   <div
                     key={entry.id}
                     className="rounded-md border p-2 text-xs"
-                    aria-label={`Attachment ${entry.filename}`}
+                    aria-label={t('discussionComposer.attachmentFilename', {
+                      filename: entry.filename,
+                    })}
                   >
                     <div className="flex items-start gap-2">
                       <DiscussionAttachmentIcon
@@ -239,7 +246,9 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
                         {entry.status === 'uploading' && (
                           <AttachmentUploadProgress
                             value={entry.progress}
-                            label={`Uploading ${entry.filename}`}
+                            label={t('discussionComposer.uploadingFilename', {
+                              filename: entry.filename,
+                            })}
                           />
                         )}
                         {entry.error && (
@@ -254,7 +263,9 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
                           size="icon"
                           variant="ghost"
                           className="h-6 w-6"
-                          aria-label={`Retry ${entry.filename}`}
+                          aria-label={t('discussionComposer.retryFilename', {
+                            filename: entry.filename,
+                          })}
                           onClick={() => queueUpload(entry)}
                         >
                           <RotateCcw className="h-3 w-3" />
@@ -265,7 +276,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
                         size="icon"
                         variant="ghost"
                         className="h-6 w-6"
-                        aria-label={`${entry.status === 'uploading' ? 'Cancel' : 'Remove'} ${entry.filename}`}
+                        aria-label={`${entry.status === 'uploading' ? t('common.cancel') : t('account.remove')} ${entry.filename}`}
                         onClick={() => void remove(entry)}
                       >
                         <X className="h-3 w-3" />
@@ -276,7 +287,7 @@ export function DiscussionComposer({ scope, discussionId, onSend, ...inputProps 
               </div>
               {files.length > 20 && (
                 <p role="alert" className="text-xs text-destructive">
-                  A message can reference at most 20 attachments. Remove some before sending.
+                  {t('discussionComposer.aMessageCanReferenceAtMost20')}
                 </p>
               )}
               {error && (
@@ -335,6 +346,7 @@ function ArtifactPicker({
   onOpenChange: (open: boolean) => void;
   onPick: (attachment: DiscussionArtifact) => void;
 }) {
+  const { t } = useTranslation();
   const [artifacts, setArtifacts] = useState<
     Array<{ artifactId: string; logicalKey?: string; title: string }>
   >([]);
@@ -392,15 +404,15 @@ function ArtifactPicker({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Share existing artifact</DialogTitle>
+          <DialogTitle>{t('discussionComposer.shareExistingArtifact')}</DialogTitle>
           <DialogDescription>
-            Choose the artifact version to reference in this discussion.
+            {t('discussionComposer.chooseTheArtifactVersionToReferenceIn')}
           </DialogDescription>
         </DialogHeader>
         <label className="text-sm">
-          Artifact
+          {t('toolsRegistry.artifact')}
           <select
-            aria-label="Artifact"
+            aria-label={t('toolsRegistry.artifact')}
             className="mt-1 block w-full rounded-md border bg-background p-2"
             value={artifactKey}
             onChange={(event) => {
@@ -409,7 +421,7 @@ function ArtifactPicker({
               setVersionId('');
             }}
           >
-            <option value="">Choose an artifact</option>
+            <option value="">{t('discussionComposer.chooseAnArtifact')}</option>
             {artifacts.map((artifact) => (
               <option
                 key={artifact.logicalKey || artifact.artifactId}
@@ -421,19 +433,21 @@ function ArtifactPicker({
           </select>
         </label>
         <label className="text-sm">
-          Version
+          {t('aidlcReleasesTab.version')}
           <select
-            aria-label="Artifact version"
+            aria-label={t('discussionComposer.artifactVersion')}
             className="mt-1 block w-full rounded-md border bg-background p-2"
             value={versionId}
             onChange={(event) => setVersionId(event.target.value)}
             disabled={!versions.length}
           >
-            <option value="">Choose a version</option>
+            <option value="">{t('discussionComposer.chooseAVersion')}</option>
             {versions.map((version) => (
               <option key={version.versionId} value={version.versionId}>
-                {version.versionId === 'current' ? 'Current' : 'Archived'} · generation{' '}
-                {version.generation}
+                {version.versionId === 'current'
+                  ? t('discussionComposer.current')
+                  : t('discussionComposer.archived')}{' '}
+                {t('discussionComposer.generation')} {version.generation}
               </option>
             ))}
           </select>
@@ -467,7 +481,7 @@ function ArtifactPicker({
             }
           }}
         >
-          Share version
+          {t('discussionComposer.shareVersion')}
         </Button>
       </DialogContent>
     </Dialog>

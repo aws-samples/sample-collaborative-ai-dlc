@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
 import { useIntentOptional } from '@/contexts/IntentContext';
 import {
@@ -17,14 +19,30 @@ const spinner = (
 );
 
 const labels: Record<string, string> = {
-  unknown: 'Pull request status unknown',
-  pending: 'Ready to open a pull request',
-  in_progress: 'Opening pull requests…',
-  succeeded: 'Pull request created',
-  failed: 'Couldn’t open a pull request',
-  partial: 'Some repositories need a pull request',
-  no_change: 'No changes to merge',
-  uncertain: 'Couldn’t identify the pull request for these changes',
+  get unknown() {
+    return uiI18n.t('deliveryStatus.pullRequestStatusUnknown');
+  },
+  get pending() {
+    return uiI18n.t('deliveryStatus.readyToOpenAPullRequest');
+  },
+  get in_progress() {
+    return uiI18n.t('deliveryStatus.openingPullRequests');
+  },
+  get succeeded() {
+    return uiI18n.t('deliveryStatus.pullRequestCreated');
+  },
+  get failed() {
+    return uiI18n.t('deliveryStatus.couldnTOpenAPullRequest');
+  },
+  get partial() {
+    return uiI18n.t('deliveryStatus.someRepositoriesNeedAPullRequest');
+  },
+  get no_change() {
+    return uiI18n.t('deliveryStatus.noChangesToMerge');
+  },
+  get uncertain() {
+    return uiI18n.t('deliveryStatus.couldnTIdentifyThePullRequestFor');
+  },
 };
 const repoShortName = (repository: string | null | undefined) =>
   repository ? (gitRepoSlug(repository).split('/').pop() ?? repository) : null;
@@ -45,6 +63,7 @@ export function DeliveryStatus({
   canRetry: boolean;
   reload: () => Promise<unknown>;
 }) {
+  const { t } = useTranslation();
   const intentContext = useIntentOptional();
   const recordedPrs = (pullRequests ?? intentContext?.detail?.pullRequests ?? []).filter(
     (pr) => pr.prUrl,
@@ -69,7 +88,9 @@ export function DeliveryStatus({
       if (alive.current) setPreview(result);
     } catch (cause) {
       if (alive.current)
-        setError(cause instanceof Error ? cause.message : 'Couldn’t check for pull requests.');
+        setError(
+          cause instanceof Error ? cause.message : t('deliveryStatus.couldnTCheckForPullRequests'),
+        );
     } finally {
       if (alive.current) setBusy(null);
     }
@@ -104,7 +125,9 @@ export function DeliveryStatus({
     } catch (cause) {
       if (alive.current) {
         setPreview(null);
-        setError(cause instanceof Error ? cause.message : 'Couldn’t open the pull request.');
+        setError(
+          cause instanceof Error ? cause.message : t('deliveryStatus.couldnTOpenThePullRequest'),
+        );
       }
     } finally {
       if (alive.current) setBusy(null);
@@ -126,20 +149,24 @@ export function DeliveryStatus({
       ));
   const recovering = !settled && status !== 'in_progress';
   const retryableRows = status === 'unknown' ? [] : rows.filter((repo) => repo.retryable);
-  const openAction = retryableRows.every((r) => r.status === 'pending') ? 'Open' : 'Retry opening';
+  const openAction = retryableRows.every((r) => r.status === 'pending')
+    ? t('common.open')
+    : t('deliveryStatus.retryOpening');
   const retryButton = canRetry && recovering && retryableRows.length > 0 && (
     <Button size="sm" disabled={!!busy} onClick={() => void retry()}>
       {busy === 'retry' ? (
-        <>{spinner} Opening pull requests…</>
+        <>
+          {spinner} {t('deliveryStatus.openingPullRequests')}
+        </>
       ) : (
-        `${openAction} pull request${retryableRows.length > 1 ? 's' : ''}`
+        uiI18n.t('quantities.openRequests', { count: retryableRows.length, action: openAction })
       )}
     </Button>
   );
   return (
-    <Card role="region" aria-label="Pull requests">
+    <Card role="region" aria-label={t('deliveryStatus.pullRequests')}>
       <CardHeader className="pb-3">
-        <CardTitle className="text-sm">Pull requests</CardTitle>
+        <CardTitle className="text-sm">{t('deliveryStatus.pullRequests')}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-2 text-sm">
         {recordedOnly &&
@@ -152,13 +179,15 @@ export function DeliveryStatus({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Pull request{pr.prNumber ? ` #${pr.prNumber}` : ''}
+                  {t('deliveryStatus.pullRequest')}
+                  {pr.prNumber ? ` #${pr.prNumber}` : ''}
                 </a>{' '}
-                was created in {repoShortName(pr.repository) ?? 'the repository'}.
+                {t('deliveryStatus.wasCreatedIn')}{' '}
+                {repoShortName(pr.repository) ?? uiI18n.t('nativeExportSetupDialog.theRepository')}.
               </p>
               {pr.branch && (
                 <p>
-                  Branch: {pr.branch}
+                  {t('deliveryStatus.branch')} {pr.branch}
                   {pr.baseBranch && ` → ${pr.baseBranch}`}
                 </p>
               )}
@@ -174,7 +203,7 @@ export function DeliveryStatus({
                 <TriangleAlert aria-hidden className={`size-4 ${TONE_CLASSES.warning.text}`} />
               )}
               {shown?.leaseUntil && status === 'unknown'
-                ? 'Opening pull requests timed out. Status unknown.'
+                ? t('deliveryStatus.openingPullRequestsTimedOutStatusUnknown')
                 : labels[status]}
             </p>
           )}
@@ -185,26 +214,27 @@ export function DeliveryStatus({
               {repo.pr && (
                 <p>
                   <a className="underline" href={repo.pr.prUrl} target="_blank" rel="noreferrer">
-                    Pull request #{repo.pr.prNumber}
+                    {t('deliveryStatus.pullRequest2')}
+                    {repo.pr.prNumber}
                   </a>{' '}
                   {repo.prState === 'closed'
-                    ? 'was closed without merging'
+                    ? uiI18n.t('deliveryStatus.wasClosedWithoutMerging')
                     : repo.prState === 'merged'
-                      ? 'was merged'
-                      : 'was created'}{' '}
-                  in {repo.repoId}.
+                      ? uiI18n.t('deliveryStatus.wasMerged')
+                      : uiI18n.t('deliveryStatus.wasCreated')}{' '}
+                  {t('deliveryStatus.in')} {repo.repoId}.
                 </p>
               )}
               {!terminalPr && (!repo.pr || repo.status !== 'succeeded') && (
                 <>
                   <p>
-                    {repo.repoId} · {labels[repo.status] ?? 'Check the pull request'}
+                    {repo.repoId} · {labels[repo.status] ?? t('deliveryStatus.checkThePullRequest')}
                   </p>
                   {recovering && (
                     <>
                       {repo.branch && (
                         <p>
-                          Branch: {repo.branch}
+                          {t('deliveryStatus.branch')} {repo.branch}
                           {repo.baseBranch && ` → ${repo.baseBranch}`}
                         </p>
                       )}
@@ -235,9 +265,11 @@ export function DeliveryStatus({
         {canRetry && recovering && retryableRows.length === 0 && (
           <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void check()}>
             {busy === 'check' ? (
-              <>{spinner} Looking for pull requests…</>
+              <>
+                {spinner} {t('deliveryStatus.lookingForPullRequests')}
+              </>
             ) : (
-              'Check for pull requests'
+              t('deliveryStatus.checkForPullRequests')
             )}
           </Button>
         )}

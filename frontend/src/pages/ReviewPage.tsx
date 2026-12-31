@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useCallback } from 'react';
 import { useSprint } from '@/contexts/SprintContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -48,6 +49,7 @@ const stateDotClass = (state: string) =>
         : 'bg-zinc-400';
 
 function RiskBadge({ score, reasoning }: { score: string; reasoning: string }) {
+  const { t } = useTranslation();
   const n = parseInt(score);
   const color =
     n <= 2
@@ -71,7 +73,7 @@ function RiskBadge({ score, reasoning }: { score: string; reasoning: string }) {
             : 'bg-agent-error/10 border-agent-error/30';
   return (
     <Badge variant="outline" className={`gap-1 ${color} ${bg}`} title={reasoning}>
-      <ShieldAlert className="h-3 w-3" /> Risk {n}/10
+      <ShieldAlert className="h-3 w-3" /> {t('reviewPage.risk')} {n}/10
     </Badge>
   );
 }
@@ -122,6 +124,7 @@ function ReviewStatusBar({
 // artifacts, code files) but no write affordances (no review kick-offs,
 // fix-findings, PR creation/linking, verdicts, or comment posting).
 export default function ReviewPage() {
+  const { t } = useTranslation();
   const { user } = useAuth();
   const {
     sprint,
@@ -185,8 +188,12 @@ export default function ReviewPage() {
   const repoCount = new Set(prs.map((p) => p.repository)).size;
   const prCount = prs.length || (sprint?.prUrl ? 1 : 0);
   const viewPrLabel = selectedPr
-    ? `View ${repoShort(selectedPr.repository) ? `${repoShort(selectedPr.repository)} #${selectedPr.prNumber}` : `${prTerm.changeRequestShort} #${selectedPr.prNumber}`}`
-    : `View ${prTerm.changeRequestShort}`;
+    ? t('reviewPage.viewValue', {
+        value: repoShort(selectedPr.repository)
+          ? `${repoShort(selectedPr.repository)} #${selectedPr.prNumber}`
+          : `${prTerm.changeRequestShort} #${selectedPr.prNumber}`,
+      })
+    : t('reviewPage.viewChangeRequestShort', { changeRequestShort: prTerm.changeRequestShort });
 
   // Load PR comments for the selected PR (display only)
   useEffect(() => {
@@ -222,13 +229,14 @@ export default function ReviewPage() {
       <div className="flex-1 overflow-y-auto">
         <div className="space-y-6">
           <div>
-            <h1 className="text-xl font-bold">{sprint?.name || 'Loading...'}</h1>
-            <p className="text-sm text-muted-foreground">Review Phase -- Validate and approve</p>
+            <h1 className="text-xl font-bold">{sprint?.name || t('timelinePanel.loading')}</h1>
+            <p className="text-sm text-muted-foreground">
+              {t('reviewPage.reviewPhaseValidateAndApprove')}
+            </p>
           </div>
 
           <div className="rounded-lg border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-            This v1 space is read-only — agents can no longer be started and content can no longer
-            be edited.
+            {t('agentPage.thisV1SpaceIsReadOnlyAgents')}
           </div>
 
           {/* Pending questions (static — answers can no longer be submitted) */}
@@ -242,9 +250,9 @@ export default function ReviewPage() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <MessageCircleQuestion className="h-4 w-4 text-agent-waiting" />
-                    <CardTitle className="text-sm">Agent Question</CardTitle>
+                    <CardTitle className="text-sm">{t('agentPage.agentQuestion')}</CardTitle>
                     <Badge variant="outline" className="text-[10px]">
-                      Unanswered
+                      {t('agentPage.unanswered')}
                     </Badge>
                   </div>
                   <DiscussButton
@@ -256,8 +264,8 @@ export default function ReviewPage() {
               </CardHeader>
               <CardContent className="space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Asked by the {pq.agent} agent. The run has ended and answers can no longer be
-                  submitted.
+                  {t('agentPage.askedByThe')} {pq.agent}{' '}
+                  {t('agentPage.agentTheRunHasEndedAndAnswers')}
                 </p>
                 {pq.questions.map((sq, i) => (
                   <div key={i} className="border-l-2 border-primary/30 pl-3">
@@ -290,20 +298,24 @@ export default function ReviewPage() {
             <div className="rounded-lg border bg-muted/30 p-3 space-y-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <GitPullRequest className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm font-medium">Pull requests</span>
+                <span className="text-sm font-medium">{t('deliveryStatus.pullRequests')}</span>
                 <Badge variant="secondary" className="h-5 px-1.5">
                   {prCount}
                 </Badge>
                 {repoCount > 1 && (
                   <span className="text-xs text-muted-foreground">
-                    across {repoCount} repositories
+                    {t('reviewPage.across')} {repoCount} {t('reviewPage.repositories')}
                   </span>
                 )}
                 <Button
                   variant="outline"
                   size="sm"
                   className="gap-1.5 ml-auto"
-                  title={activeRepo ? `Open ${activeRepo} #${activePrNumber}` : 'Open pull request'}
+                  title={
+                    activeRepo
+                      ? t('reviewPage.openActiveRepoActivePrNumber', { activeRepo, activePrNumber })
+                      : t('reviewPage.openPullRequest')
+                  }
                   onClick={() => window.open(activePrUrl, '_blank')}
                 >
                   <ExternalLink className="h-3.5 w-3.5" /> {viewPrLabel}
@@ -371,8 +383,8 @@ export default function ReviewPage() {
               <CardContent className="p-3 flex items-center gap-2 text-sm text-amber-600 dark:text-amber-400">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>
-                  This review is <strong>stale</strong> — the construction agent was re-run after it
-                  was created.
+                  {t('reviewPage.thisReviewIs')} <strong>{t('reviewPage.stale')}</strong>{' '}
+                  {t('reviewPage.theConstructionAgentWasReRunAfter')}
                 </span>
               </CardContent>
             </Card>
@@ -383,13 +395,13 @@ export default function ReviewPage() {
             <Tabs value={activeTab} onValueChange={setActiveTab}>
               <TabsList>
                 <TabsTrigger value="blind" className="gap-1.5 text-xs">
-                  <EyeOff className="h-3 w-3" /> Technical Review
+                  <EyeOff className="h-3 w-3" /> {t('graphNodePanel.technicalReview')}
                 </TabsTrigger>
                 <TabsTrigger value="full" className="gap-1.5 text-xs">
-                  <Eye className="h-3 w-3" /> Business Review
+                  <Eye className="h-3 w-3" /> {t('graphNodePanel.businessReview')}
                 </TabsTrigger>
                 <TabsTrigger value="comments" className="gap-1.5 text-xs">
-                  {prTerm.changeRequestShort} Comments{' '}
+                  {prTerm.changeRequestShort} {t('graphNodePanel.comments')}{' '}
                   {prComments.length > 0 && (
                     <Badge variant="secondary" className="h-4 px-1 text-[9px]">
                       {prComments.length}
@@ -397,7 +409,7 @@ export default function ReviewPage() {
                   )}
                 </TabsTrigger>
                 <TabsTrigger value="code" className="gap-1.5 text-xs">
-                  <Code2 className="h-3 w-3" /> Files{' '}
+                  <Code2 className="h-3 w-3" /> {t('reviewPage.files')}{' '}
                   {codeFiles.length > 0 && (
                     <Badge variant="secondary" className="h-4 px-1 text-[9px]">
                       {codeFiles.length}
@@ -421,7 +433,7 @@ export default function ReviewPage() {
                       </div>
                     ) : (
                       <p className="text-sm text-muted-foreground">
-                        No technical review was recorded for this sprint.
+                        {t('reviewPage.noTechnicalReviewWasRecordedForThis')}
                       </p>
                     )}
                   </CardContent>
@@ -442,15 +454,21 @@ export default function ReviewPage() {
                         <div className="grid grid-cols-3 gap-3 mb-4">
                           <div className="text-center p-2 rounded-lg bg-muted">
                             <p className="text-lg font-bold">{requirements.length}</p>
-                            <p className="text-[10px] text-muted-foreground">Requirements</p>
+                            <p className="text-[10px] text-muted-foreground">
+                              {t('stageReviewPanel.requirements')}
+                            </p>
                           </div>
                           <div className="text-center p-2 rounded-lg bg-muted">
                             <p className="text-lg font-bold">{userStories.length}</p>
-                            <p className="text-[10px] text-muted-foreground">User Stories</p>
+                            <p className="text-[10px] text-muted-foreground">
+                              {t('phaseConfig.userStories')}
+                            </p>
                           </div>
                           <div className="text-center p-2 rounded-lg bg-muted">
                             <p className="text-lg font-bold">{tasks.length}</p>
-                            <p className="text-[10px] text-muted-foreground">Tasks</p>
+                            <p className="text-[10px] text-muted-foreground">
+                              {t('constructionPage.tasks')}
+                            </p>
                           </div>
                         </div>
                         <div className="prose prose-sm max-w-none dark:prose-invert">
@@ -468,7 +486,8 @@ export default function ReviewPage() {
                           ) : (
                             <Eye className="h-3 w-3" />
                           )}
-                          {showBlindReveal ? 'Hide' : 'Show'} All Requirements
+                          {showBlindReveal ? t('reviewPage.hide') : t('reviewPage.show')}{' '}
+                          {t('reviewPage.allRequirements')}
                         </Button>
                         {showBlindReveal && (
                           <div className="mt-3 space-y-2">
@@ -482,7 +501,7 @@ export default function ReviewPage() {
                       </>
                     ) : (
                       <p className="text-sm text-muted-foreground">
-                        No business review was recorded for this sprint.
+                        {t('reviewPage.noBusinessReviewWasRecordedForThis')}
                       </p>
                     )}
                   </CardContent>
@@ -494,7 +513,8 @@ export default function ReviewPage() {
                   <CardContent className="p-4 space-y-4">
                     {prComments.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
-                        No {prTerm.changeRequestShort} comments yet.
+                        {t('trackerIssueListPanel.no')} {prTerm.changeRequestShort}{' '}
+                        {t('reviewPage.commentsYet')}
                       </p>
                     ) : (
                       prComments.map((comment) => (
@@ -534,7 +554,9 @@ export default function ReviewPage() {
                       <CodeFileViewer key={file.id} codeFile={file} />
                     ))}
                     {codeFiles.length === 0 && (
-                      <p className="text-sm text-muted-foreground">No code files yet.</p>
+                      <p className="text-sm text-muted-foreground">
+                        {t('reviewPage.noCodeFilesYet')}
+                      </p>
                     )}
                   </CardContent>
                 </Card>
@@ -546,12 +568,12 @@ export default function ReviewPage() {
           <Card>
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
-                <CardTitle className="text-sm">Your Review</CardTitle>
+                <CardTitle className="text-sm">{t('reviewPage.yourReview')}</CardTitle>
                 {review && (
                   <DiscussButton
                     entityType="review"
                     entityId={review.id}
-                    entityTitle="Sprint Review"
+                    entityTitle={t('reviewPage.sprintReview')}
                   />
                 )}
               </div>

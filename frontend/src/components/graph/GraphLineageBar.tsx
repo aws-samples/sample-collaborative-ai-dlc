@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { Waypoints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -12,8 +13,11 @@ export interface GraphLineageBarProps {
 }
 
 function summary({ upstream, downstream }: Lineage): string {
-  if (upstream.size + downstream.size === 0) return 'No lineage on this map';
-  return `Comes from ${upstream.size} · leads to ${downstream.size}`;
+  if (upstream.size + downstream.size === 0) return uiI18n.t('graphLineageBar.noLineage');
+  return uiI18n.t('graphLineageBar.comesFromLeadsTo', {
+    upstream: upstream.size,
+    downstream: downstream.size,
+  });
 }
 
 /** The switch that traces the lineage of the open record, and what the trace found. */
@@ -31,10 +35,10 @@ export function GraphLineageBar({ lineage, onToggle, insetRight = 0 }: GraphLine
         className={cn('shadow-sm backdrop-blur-sm', !tracing && 'bg-background/95')}
         aria-pressed={tracing}
         onClick={onToggle}
-        title="Show what this record comes from and leads to (T)"
+        title={uiI18n.t('graphLineageBar.showWhatThisRecordComesFrom')}
       >
         <Waypoints />
-        Trace lineage
+        {uiI18n.t('graphLineageBar.traceLineage')}
       </Button>
       {lineage && (
         <span

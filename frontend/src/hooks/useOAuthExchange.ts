@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api, ApiError } from '@/services/api';
@@ -58,7 +59,7 @@ export function useOAuthExchange(
             error:
               typeof reason === 'string' && reason
                 ? reason
-                : `Could not connect to ${provider}. Try again from settings.`,
+                : uiI18n.t('useOAuthExchange.couldNotConnectToProviderTryAgain', { provider }),
           },
         });
       },
@@ -71,11 +72,13 @@ export function useOAuthExchange(
     return {
       error:
         params.get('error_description') ||
-        (providerError === 'access_denied' ? 'Authorization was not granted.' : providerError),
+        (providerError === 'access_denied'
+          ? uiI18n.t('useOAuthExchange.authorizationWasNotGranted')
+          : providerError),
     };
   if (!url)
     return {
-      error: 'The authorization link is incomplete. Start the connection again.',
+      error: uiI18n.t('useOAuthExchange.theAuthorizationLinkIsIncompleteStartThe'),
     };
   return settled?.url === url ? settled.result : null;
 }

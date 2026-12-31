@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useId, useState, useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -118,6 +120,7 @@ export default function QuestionEditor({
   onRetry,
   hideConnectionAlert = false,
 }: Props) {
+  const { t } = useTranslation();
   const { readOnly } = useSpacePermissions();
   const {
     doc,
@@ -178,7 +181,7 @@ export default function QuestionEditor({
     try {
       await onAnswer(answer, agentNote.trim());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit answer');
+      setError(err instanceof Error ? err.message : t('questionEditor.failedToSubmitAnswer'));
       setSubmitting(false);
     }
   };
@@ -214,7 +217,10 @@ export default function QuestionEditor({
         <div className="mb-3 flex items-center gap-1">
           <PresenceAvatars users={remoteUsers} />
           <span className="text-xs text-primary">
-            {remoteCount === 1 ? '1 person is' : `${remoteCount} people are`} answering with you
+            {remoteCount === 1
+              ? uiI18n.t('questionEditor.text1PersonIs')
+              : uiI18n.t('questionEditor.remotecountPeopleAre', { remoteCount })}{' '}
+            {t('questionEditor.answeringWithYou')}
           </span>
         </div>
       )}
@@ -301,7 +307,7 @@ export default function QuestionEditor({
       >
         {total > 1 ? (
           <span role="status" className="text-xs tabular-nums text-muted-foreground">
-            {answeredCount} of {total} answered
+            {answeredCount} {t('questionEditor.of')} {total} {t('questionEditor.answered')}
           </span>
         ) : (
           <span />
@@ -318,7 +324,11 @@ export default function QuestionEditor({
           loading={submitting}
         >
           <Send aria-hidden="true" />
-          {submitting ? 'Submitting…' : total > 1 ? 'Submit all answers' : 'Submit answer'}
+          {submitting
+            ? t('gate.submitting')
+            : total > 1
+              ? t('gate.submitAllAnswers')
+              : t('gate.submitAnswer')}
         </Button>
       </div>
     </div>
@@ -485,13 +495,14 @@ function StructuredQuestionBlock({
   attachmentControl?: React.ReactNode;
   attachmentFiles?: React.ReactNode;
 }) {
+  const { t } = useTranslation();
   const isSingle = question.type === 'single';
   const [otherOpen, setOtherOpen] = useState(freeText.length > 0);
   const itemized = totalQuestions > 1;
   // Title row = the markdown's leading block; the rest renders full-width so
   // body paragraphs stay left-aligned with the option rows below.
   const [titleMd, bodyMd] = splitLeadingBlock(question.text);
-  const answerLabel = `Answer for: ${plainText(titleMd)}`;
+  const answerLabel = t('questionEditor.answerForValue', { value: plainText(titleMd) });
 
   useEffect(() => {
     if (freeText.length > 0) setOtherOpen(true);
@@ -566,7 +577,9 @@ function StructuredQuestionBlock({
       </div>
 
       {question.type === 'multi' && (
-        <p className="mb-1 text-xs text-muted-foreground">Select all that apply</p>
+        <p className="mb-1 text-xs text-muted-foreground">
+          {t('questionEditor.selectAllThatApply')}
+        </p>
       )}
 
       <div className="mb-2 space-y-1.5">
@@ -612,8 +625,8 @@ function StructuredQuestionBlock({
                     aria-label={answerLabel}
                     placeholder={
                       opt.label.toLowerCase().includes('request changes')
-                        ? 'Describe what needs to change...'
-                        : 'Type your answer...'
+                        ? t('questionEditor.describeWhatNeedsToChange')
+                        : t('questionEditor.typeYourAnswer')
                     }
                     className={cn(
                       'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
@@ -668,7 +681,7 @@ function StructuredQuestionBlock({
                   isOtherActive ? 'text-muted-foreground-on-tint' : 'text-muted-foreground',
                 )}
               >
-                Other (free text)
+                {t('questionEditor.otherFreeText')}
               </span>
             </label>
             {showTextarea && (
@@ -678,7 +691,7 @@ function StructuredQuestionBlock({
                   awareness={awareness}
                   value={freeText}
                   aria-label={answerLabel}
-                  placeholder="Type your answer..."
+                  placeholder={t('questionEditor.typeYourAnswer')}
                   className={cn(
                     'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
                     attachmentControl && 'pr-11 min-h-16',

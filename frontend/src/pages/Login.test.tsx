@@ -1,3 +1,5 @@
+import { I18nextProvider } from 'react-i18next';
+import { createUiI18n, readUiLanguage, syncUiLanguage } from '@/lib/i18n';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -133,6 +135,27 @@ describe('Login authentication modes', () => {
 });
 
 describe('Login password reset', () => {
+  it('shows Japanese reset instructions and policy errors with the selected UI language', async () => {
+    const user = userEvent.setup();
+    render(
+      <I18nextProvider i18n={createUiI18n('ja')}>
+        <MemoryRouter>
+          <Login />
+        </MemoryRouter>
+      </I18nextProvider>,
+    );
+    await user.click(screen.getByRole('button', { name: 'パスワードをお忘れですか？' }));
+    await user.type(screen.getByLabelText('メールアドレス'), 'user@example.com');
+    await user.click(screen.getByRole('button', { name: '確認コードをお持ちの方' }));
+    expect(screen.getByText(/user@example.com に対応するアカウントがある場合/)).toBeVisible();
+    await user.type(screen.getByLabelText('確認コード'), '123456');
+    await user.type(screen.getByLabelText('新しいパスワード'), 'short');
+    await user.type(screen.getByLabelText('新しいパスワード（確認）'), 'short');
+    await user.click(screen.getByRole('button', { name: 'パスワードを再設定' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('パスワードは12文字以上で入力してください');
+    expect(mocks.confirmPasswordReset).not.toHaveBeenCalled();
+  });
+
   it('resets a forgotten password with an emailed code and returns to sign-in', async () => {
     mocks.requestPasswordReset.mockResolvedValue(undefined);
     mocks.confirmPasswordReset.mockResolvedValue(undefined);
@@ -288,4 +311,41 @@ describe('Login password reset', () => {
     expect(screen.getByLabelText('Username')).toBeInTheDocument();
     expect(mocks.requestPasswordReset).not.toHaveBeenCalled();
   });
+});
+
+it('changes the sign-in UI language and keeps the choice across a remount', async () => {
+  window.localStorage.removeItem('aidlc.uiLanguage');
+  const originalLang = document.documentElement.lang;
+  const subscriptions: Array<() => void> = [];
+  const login = () => {
+    const instance = createUiI18n(readUiLanguage());
+    subscriptions.push(syncUiLanguage(instance));
+    return render(
+      <I18nextProvider i18n={instance}>
+        <MemoryRouter>
+          <Login />
+        </MemoryRouter>
+      </I18nextProvider>,
+    );
+  };
+  try {
+    const first = login();
+    expect(screen.getByRole('heading', { name: 'Sign in to AI-DLC' })).toBeVisible();
+    await userEvent.selectOptions(screen.getByLabelText('Display language'), 'ja');
+    expect(screen.getByRole('heading', { name: 'AI-DLC にログイン' })).toBeVisible();
+    expect(screen.getByLabelText('ユーザー名')).toBeVisible();
+    expect(document.documentElement).toHaveAttribute('lang', 'ja');
+    expect(document.title).toBe('ログイン · AI-DLC');
+    first.unmount();
+
+    login();
+    expect(screen.getByRole('heading', { name: 'AI-DLC にログイン' })).toBeVisible();
+    await userEvent.selectOptions(screen.getByLabelText('表示言語'), 'en');
+    expect(screen.getByRole('heading', { name: 'Sign in to AI-DLC' })).toBeVisible();
+    expect(document.documentElement).toHaveAttribute('lang', 'en');
+  } finally {
+    for (const unsubscribe of subscriptions) unsubscribe();
+    window.localStorage.removeItem('aidlc.uiLanguage');
+    document.documentElement.lang = originalLang;
+  }
 });

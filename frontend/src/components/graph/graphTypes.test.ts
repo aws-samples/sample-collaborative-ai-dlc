@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { describe, expect, it } from 'vitest';
 import type { GraphEdge, GraphNode } from '@/services/sprintGraph';
 import {
@@ -133,6 +134,22 @@ describe('team knowledge cluster (G2)', () => {
     ...shared.map((node) => ({ source: node.id, target: 'intent', label: 'INFORMS' })),
     { source: 'tk-0', target: 'lr-0', label: 'RELATES_TO' },
   ];
+
+  it('uses the current language after a language switch without translating member titles', async () => {
+    const previous = uiI18n.language;
+    try {
+      for (const language of ['en', 'ja', 'en']) {
+        await uiI18n.changeLanguage(language);
+        const result = clusterSharedKnowledge(shared, [], { expanded: false });
+        expect(result.nodes[0].label).toBe(
+          language === 'ja' ? 'チームナレッジ（8）' : 'Team knowledge (8)',
+        );
+        expect(result.cluster?.memberLabels).toEqual(shared.map((node) => node.label));
+      }
+    } finally {
+      await uiI18n.changeLanguage(previous);
+    }
+  });
 
   it('collapses shared records into one expandable node and reroutes their edges once', () => {
     const result = clusterSharedKnowledge([intent, artifact, ...shared], edges, {

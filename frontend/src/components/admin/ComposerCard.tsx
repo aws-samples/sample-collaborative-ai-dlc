@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Composer card — the platform-wide toggle for the composer's deterministic
 // keyword bypass. When enabled (the default) an intent whose text cleanly
 // matches exactly ONE stock scope's keywords is composed without any LLM
@@ -15,6 +16,7 @@ import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveSta
 type Mode = 'enabled' | 'disabled';
 
 export function ComposerCard() {
+  const { t } = useTranslation();
   const [savedMode, setSavedMode] = useState<Mode>('enabled');
   const [mode, setMode] = useState<Mode>('enabled');
   const [loading, setLoading] = useState(true);
@@ -52,8 +54,8 @@ export function ComposerCard() {
   return (
     <SettingsCard
       icon={<Wand2 />}
-      title="Composer"
-      description="How intent composition picks a workflow projection: deterministic keyword matching first, or always the composer agent."
+      title={t('navigation.composer')}
+      description={t('composerCard.howIntentCompositionPicksAWorkflowProjection')}
     >
       {loading ? (
         <Skeleton className="h-9 w-full" />
@@ -62,13 +64,10 @@ export function ComposerCard() {
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
               <label htmlFor="compose-bypass-switch" className="text-xs font-medium">
-                Deterministic keyword bypass
+                {t('composerCard.deterministicKeywordBypass')}
               </label>
               <p className="text-[11px] text-muted-foreground">
-                When on, an intent whose text cleanly matches exactly one stock scope&apos;s
-                keywords is composed without an LLM call. Turn off to route every compose through
-                the composer agent. Either way, proposals are re-validated by the plan resolver and
-                applied only after human approval.
+                {t('composerCard.whenOnAnIntentWhoseTextCleanly')}
               </p>
             </div>
             <Switch
@@ -81,7 +80,7 @@ export function ComposerCard() {
             onClick={save}
             disabled={mode === savedMode}
             saving={saving}
-            label="Save Composer Settings"
+            label={t('composerCard.saveComposerSettings')}
             result={saveResult}
           />
         </div>

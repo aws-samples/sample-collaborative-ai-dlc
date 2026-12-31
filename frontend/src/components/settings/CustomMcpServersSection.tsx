@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Editor for a project's / the platform's custom MCP servers — a JSON object
 // keyed by server name (our author format; the runtime transforms it per CLI).
 // Parent owns the raw-string state; this component validates JSON locally and
@@ -117,7 +119,7 @@ export function CustomMcpServersSection({
   onSave,
   canEdit,
   description,
-  title = 'MCP Servers',
+  title = uiI18n.t('agentTab.mcpServers'),
   globalServerNames,
   projectId,
   mcpSecretsSet = {},
@@ -125,6 +127,7 @@ export function CustomMcpServersSection({
   globalServerSecretRefs = {},
   gatewayOnly = false,
 }: Props) {
+  const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<SaveResult>(null);
   const [error, setError] = useState('');
@@ -183,7 +186,7 @@ export function CustomMcpServersSection({
     try {
       JSON.parse(value || '{}');
     } catch {
-      setVerifyError('Must be a valid JSON object');
+      setVerifyError(t('customMcpServersSection.mustBeAValidJSONObject'));
       return;
     }
     setVerifying(true);
@@ -194,16 +197,19 @@ export function CustomMcpServersSection({
         setVerifyResults(resp.results);
       } else {
         if (Array.isArray(resp.issues)) setIssues(resp.issues as ValidationIssue[]);
-        setVerifyError(resp.error || 'Verification failed');
+        setVerifyError(resp.error || t('customMcpServersSection.verificationFailed'));
       }
     } catch (err) {
       if (err instanceof ApiError && Array.isArray(err.body?.issues)) {
         setIssues(err.body.issues as ValidationIssue[]);
         setVerifyError(
-          (typeof err.body?.error === 'string' && err.body.error) || 'Invalid MCP configuration',
+          (typeof err.body?.error === 'string' && err.body.error) ||
+            t('customMcpServersSection.invalidMCPConfiguration'),
         );
       } else {
-        setVerifyError(err instanceof Error ? err.message : 'Verification failed');
+        setVerifyError(
+          err instanceof Error ? err.message : t('customMcpServersSection.verificationFailed'),
+        );
       }
     } finally {
       setVerifying(false);
@@ -216,15 +222,12 @@ export function CustomMcpServersSection({
     try {
       JSON.parse(value || '{}');
     } catch {
-      setError('Must be a valid JSON object');
+      setError(t('customMcpServersSection.mustBeAValidJSONObject'));
       setResult('error');
       return;
     }
     if (collidingRef) {
-      setError(
-        `\${${collidingRef}} is already used by a platform-wide server — rename your variable, ` +
-          `or override that server by name.`,
-      );
+      setError(t('customMcpServersSection.variableConflict', { variable: `\${${collidingRef}}` }));
       setResult('error');
       return;
     }
@@ -244,10 +247,12 @@ export function CustomMcpServersSection({
         setIssues(err.body.issues as ValidationIssue[]);
         setError(
           (typeof err.body?.error === 'string' && err.body.error) ||
-            'Invalid MCP servers configuration',
+            t('customMcpServersSection.invalidMCPServersConfiguration'),
         );
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to save MCP servers');
+        setError(
+          err instanceof Error ? err.message : t('customMcpServersSection.failedToSaveMCPServers'),
+        );
       }
       setResult('error');
     } finally {
@@ -267,7 +272,9 @@ export function CustomMcpServersSection({
         return next;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to clear secret');
+      setError(
+        err instanceof Error ? err.message : t('customMcpServersSection.failedToClearSecret'),
+      );
     } finally {
       setSavingSecrets(false);
     }
@@ -280,7 +287,7 @@ export function CustomMcpServersSection({
   // omitted, so just the base description shows.
   const fullDescription = globalServerNames ? (
     <>
-      {description} Merged with the platform-wide servers
+      {description} {t('customMcpServersSection.mergedWithThePlatformWideServers')}
       {globalServerNames.length > 0 ? (
         <>
           {' ('}
@@ -293,7 +300,7 @@ export function CustomMcpServersSection({
           {')'}
         </>
       ) : null}
-      . When names collide, the space entry wins.
+      {uiI18n.t('customMcpServersSection.whenNamesCollideTheSpaceEntryWins')}
     </>
   ) : (
     description
@@ -305,11 +312,7 @@ export function CustomMcpServersSection({
         {gatewayOnly && (
           <p className="text-[11px] text-muted-foreground flex items-start gap-1" role="note">
             <AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-            <span>
-              This deployment serves custom MCP servers only through the AgentCore Gateway. Servers
-              cannot be added here; a platform administrator adds them as Gateway targets. Existing
-              entries can be removed.
-            </span>
+            <span>{t('customMcpServersSection.thisDeploymentServesCustomMCPServersOnly')}</span>
           </p>
         )}
         <Textarea
@@ -344,8 +347,8 @@ export function CustomMcpServersSection({
           <p className="text-[11px] text-destructive flex items-start gap-1">
             <XCircle className="h-3 w-3 shrink-0 mt-0.5" />
             <span>
-              <code className="font-mono">${`{${collidingRef}}`}</code> is already used by a
-              platform-wide server. Rename your variable, or override that server by name.
+              <code className="font-mono">${`{${collidingRef}}`}</code>{' '}
+              {t('customMcpServersSection.isAlreadyUsedByAPlatformWide')}
             </span>
           </p>
         )}
@@ -353,17 +356,19 @@ export function CustomMcpServersSection({
           <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-start gap-1">
             <AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
             <span>
-              A value in <code>env</code>/<code>headers</code> looks like an inline secret. Replace
-              it with a <code className="font-mono">{'${VAR}'}</code> reference and enter the value
-              in the secret field below — inline secrets are stored in cleartext and readable by the
-              agent.
+              {t('customMcpServersSection.aValueIn')} <code>env</code>/<code>headers</code>{' '}
+              {t('customMcpServersSection.looksLikeAnInlineSecretReplaceIt')}{' '}
+              <code className="font-mono">{'${VAR}'}</code>{' '}
+              {t('customMcpServersSection.referenceAndEnterTheValueInThe')}
             </span>
           </p>
         )}
         {canEdit && secretRefs.length > 0 && (
           <div className="space-y-2 rounded-md border bg-muted/20 p-3">
             <p className="text-[11px] font-medium text-foreground">
-              Secret values for the <code className="font-mono">{'${VAR}'}</code> references above
+              {t('customMcpServersSection.secretValuesForThe')}{' '}
+              <code className="font-mono">{'${VAR}'}</code>{' '}
+              {t('customMcpServersSection.referencesAbove')}
             </p>
             {secretRefs.map((varName) => (
               <SecretField
@@ -373,16 +378,14 @@ export function CustomMcpServersSection({
                 isSet={!!mcpSecretsSet[varName]}
                 value={secretDrafts[varName] ?? ''}
                 onChange={(v) => setSecretDrafts((prev) => ({ ...prev, [varName]: v }))}
-                emptyPlaceholder={`Enter the value for ${varName}`}
+                emptyPlaceholder={t('customMcpServersSection.enterTheValueForVarName', { varName })}
                 onClear={onSaveSecrets ? () => handleClearSecret(varName) : undefined}
                 clearing={savingSecrets}
                 disabled={saving || savingSecrets}
               />
             ))}
             <p className="text-[10px] text-muted-foreground">
-              Values are stored encrypted and never written to the agent's config file or shown here
-              again. Typing a value and Saving rotates it; Test uses the typed value even before you
-              Save.
+              {t('customMcpServersSection.valuesAreStoredEncryptedAndNeverWritten')}
             </p>
           </div>
         )}
@@ -390,13 +393,15 @@ export function CustomMcpServersSection({
           <p className="text-[11px] text-muted-foreground flex items-start gap-1">
             <AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
             <span>
-              A JSON object of MCP servers keyed by name, merged into the agent's config for the
-              selected CLI. Each value: stdio servers use <code>command</code>/<code>args</code>/
-              <code>env</code>, remote servers use <code>type</code> (<code>http</code>/
-              <code>sse</code>)/<code>url</code>/<code>headers</code>. Remote URLs must use{' '}
-              <code>https://</code>. Bare commands must be one of <code>node</code>,{' '}
+              {t('customMcpServersSection.aJSONObjectOfMCPServersKeyed')} <code>command</code>/
+              <code>args</code>/<code>env</code>
+              {t('customMcpServersSection.remoteServersUse')} <code>type</code> (<code>http</code>/
+              <code>sse</code>)/<code>url</code>/<code>headers</code>
+              {uiI18n.t('customMcpServersSection.remoteURLsMustUse')} <code>https://</code>
+              {uiI18n.t('customMcpServersSection.bareCommandsMustBeOneOf')} <code>node</code>,{' '}
               <code>npx</code>, <code>bun</code>, <code>bunx</code>, <code>uv</code>,{' '}
-              <code>uvx</code>, <code>python</code>, <code>python3</code> (or an absolute path).
+              <code>uvx</code>, <code>python</code>, <code>python3</code>{' '}
+              {t('customMcpServersSection.orAnAbsolutePath')}
             </span>
           </p>
         )}
@@ -420,11 +425,12 @@ export function CustomMcpServersSection({
                   {r.ok ? (
                     <span className="text-muted-foreground">
                       {' '}
-                      — {r.tools?.length ?? 0} tool{(r.tools?.length ?? 0) === 1 ? '' : 's'}
+                      &mdash; {r.tools?.length ?? 0}{' '}
+                      {uiI18n.t('quantities.toolLabel', { count: r.tools?.length ?? 0 })}
                       {r.tools?.length ? `: ${r.tools.join(', ')}` : ''}
                     </span>
                   ) : (
-                    <span className="text-destructive"> — {r.error}</span>
+                    <span className="text-destructive"> &mdash; {r.error}</span>
                   )}
                 </span>
               </li>
@@ -442,19 +448,21 @@ export function CustomMcpServersSection({
               className="gap-1.5"
             >
               {verifying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {verifying ? 'Testing…' : 'Test MCP servers'}
+              {verifying
+                ? t('codeCommitSourceControlCard.testing')
+                : t('customMcpServersSection.testMCPServers')}
             </Button>
             <SaveStatusButton
               onClick={handleSave}
               saving={saving}
-              label={`Save ${title}`}
+              label={t('customMcpServersSection.saveTitle', { title })}
               result={result}
               errorMessage={error}
             />
           </div>
         ) : (
           <p className="text-[11px] text-muted-foreground">
-            Only Space Owners can change MCP servers.
+            {t('customMcpServersSection.onlySpaceOwnersCanChangeMCPServers')}
           </p>
         )}
       </div>

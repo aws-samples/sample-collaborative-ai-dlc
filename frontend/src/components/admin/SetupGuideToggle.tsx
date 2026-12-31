@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Collapsed "Setup guide" toggle and panel shared by the admin source-control
 // cards. The caller owns the open state, so a card can close its guide after a
 // save.
@@ -12,6 +13,7 @@ interface Props {
 }
 
 export function SetupGuideToggle({ open, onOpenChange, children }: Props) {
+  const { t } = useTranslation();
   return (
     <div>
       <button
@@ -21,7 +23,7 @@ export function SetupGuideToggle({ open, onOpenChange, children }: Props) {
         className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
       >
         <BookOpen className="h-3.5 w-3.5" />
-        Setup guide
+        {t('setupGuideToggle.setupGuide')}
         {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
       </button>
       {open && (

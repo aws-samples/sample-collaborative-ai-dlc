@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -54,13 +55,14 @@ export function SignalPill({
 // wait for an answer like a question does: same tone, linked to where they are
 // decided.
 export function AccessRequestsPill({ projectId, count }: { projectId: string; count: number }) {
+  const { t } = useTranslation();
   return (
     <SignalPill
       tone="waiting"
       to={`/space/${projectId}/settings?tab=members`}
-      hint="People who asked to join this space. Approve or decline them in Space Settings, Members."
+      hint={t('space.requestHint')}
     >
-      {plural(count, 'access request')}
+      {plural(count, 'accessRequest')}
     </SignalPill>
   );
 }

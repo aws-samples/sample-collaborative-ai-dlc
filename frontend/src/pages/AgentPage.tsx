@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useSprint } from '@/contexts/SprintContext';
 import { useAgentStatus } from '@/hooks/useAgentStatus';
 import { useSprintEvents } from '@/hooks/useSprintEvents';
@@ -19,6 +20,7 @@ import { DiscussButton } from '@/components/discussion';
 // page keeps the stream panel and invocation timeline for past runs but no
 // write affordances (no agent starts, cancels, or answers).
 export default function AgentPage() {
+  const { t } = useTranslation();
   const {
     sprint,
     timelineEvents,
@@ -85,7 +87,7 @@ export default function AgentPage() {
             </Link>
             <div className="flex items-center gap-2">
               <Bot className="h-6 w-6 text-purple-500" />
-              <h1 className="text-2xl font-bold">Agent Runs</h1>
+              <h1 className="text-2xl font-bold">{t('agentPage.agentRuns')}</h1>
             </div>
             {sprint && <span className="text-sm text-muted-foreground">{sprint.name}</span>}
           </div>
@@ -93,8 +95,7 @@ export default function AgentPage() {
         </div>
 
         <div className="rounded-lg border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-          This v1 space is read-only — agents can no longer be started and content can no longer be
-          edited.
+          {t('agentPage.thisV1SpaceIsReadOnlyAgents')}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -102,7 +103,9 @@ export default function AgentPage() {
           <div className="lg:col-span-2 space-y-6">
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-sm">Agent Output</CardTitle>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  {t('agentPage.agentOutput')}
+                </CardTitle>
               </CardHeader>
               <CardContent>
                 {agentOutput ? (
@@ -115,7 +118,7 @@ export default function AgentPage() {
                   />
                 ) : (
                   <p className="text-sm text-muted-foreground">
-                    No stored output from past agent runs.
+                    {t('agentPage.noStoredOutputFromPastAgentRuns')}
                   </p>
                 )}
               </CardContent>
@@ -128,9 +131,9 @@ export default function AgentPage() {
                   <div className="flex items-center justify-between">
                     <CardTitle className="flex items-center gap-2 text-yellow-600">
                       <MessageCircleQuestion className="h-5 w-5" />
-                      Agent Question
+                      {t('agentPage.agentQuestion')}
                       <Badge variant="outline" className="text-[10px]">
-                        Unanswered
+                        {t('agentPage.unanswered')}
                       </Badge>
                     </CardTitle>
                     <DiscussButton
@@ -142,8 +145,8 @@ export default function AgentPage() {
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <p className="text-xs text-muted-foreground">
-                    Asked by the {pq.agent} agent. The run has ended and answers can no longer be
-                    submitted.
+                    {t('agentPage.askedByThe')} {pq.agent}{' '}
+                    {t('agentPage.agentTheRunHasEndedAndAnswers')}
                   </p>
                   {pq.questions.map((sq, i) => (
                     <div key={i} className="border-l-2 border-primary/30 pl-3">
@@ -175,7 +178,7 @@ export default function AgentPage() {
           <div className="space-y-6">
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">Agent Invocations</CardTitle>
+                <CardTitle className="text-sm">{t('agentPage.agentInvocations')}</CardTitle>
               </CardHeader>
               <CardContent>
                 <TimelinePanel

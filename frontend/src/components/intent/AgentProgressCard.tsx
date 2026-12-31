@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { INTENT_OUTPUT_KEY, useIntent, useVisibleOutputPanes } from '@/contexts/IntentContext';
 import { formatDuration, useTick } from '@/components/intent/stageStyle';
 import { WaitingCard } from '@/components/intent/WaitingCard';
@@ -22,7 +24,9 @@ function preparingWorkspace(detail: IntentDetail | null): { label: string; line:
   if (!isNativeIntent(detail?.intent) || detail?.intent.status !== 'CREATED') return null;
   return {
     label: registryStatusLabel('intent', 'CREATED'),
-    line: detail.events.findLast(isPrepareEvent)?.summary ?? 'Preparing the workspace…',
+    line:
+      detail.events.findLast(isPrepareEvent)?.summary ??
+      uiI18n.t('agentProgressCard.preparingTheWorkspace'),
   };
 }
 
@@ -32,6 +36,7 @@ function preparingWorkspace(detail: IntentDetail | null): { label: string; line:
 // ---------------------------------------------------------------------------
 
 export function AgentProgressCard() {
+  const { t } = useTranslation();
   const {
     detail,
     stageRows,
@@ -75,9 +80,8 @@ export function AgentProgressCard() {
       ) ?? null;
   // Engine summaries name the stage by id ("Stage requirements-analysis running").
   const lifecycleSummary =
-    lifecycleEvent?.summary?.replace(
-      /^Stage ([\w.-]+)/,
-      (_match, stageId: string) => `Stage ${displayStageName(stageId)}`,
+    lifecycleEvent?.summary?.replace(/^Stage ([\w.-]+)/, (_match, stageId: string) =>
+      t('agentProgressCard.stageValue', { value: displayStageName(stageId) }),
     ) ?? null;
   const bufferKey = runningRow?.stageInstanceId ?? INTENT_OUTPUT_KEY;
 
@@ -96,16 +100,17 @@ export function AgentProgressCard() {
     : null;
   const phaseName = runningRow?.phase ? phaseNameOf(runningRow.phase) : null;
   const statusLabel =
-    preparing?.label ?? (isWaiting && !activePendingGate ? 'Resuming' : 'Running');
+    preparing?.label ??
+    (isWaiting && !activePendingGate ? t('agentProgressCard.resuming') : t('status.running'));
   // A native run has no stage event to quote. Until its agent prints, its
   // workspace is being prepared or the agent is starting.
   const statusSummary =
     preparing?.line ??
     lifecycleSummary ??
     (isWaiting && !activePendingGate
-      ? 'Resuming agent session...'
+      ? t('agentProgressCard.resumingAgentSession')
       : isRunning && isNativeIntent(intent)
-        ? 'Starting the agent…'
+        ? t('agentProgressCard.startingTheAgent')
         : null);
 
   if (isWaiting && activePendingGate) {
@@ -157,7 +162,7 @@ export function AgentProgressCard() {
           className="h-7 shrink-0 text-xs"
           onClick={() => focusOutput(runningRow?.stageInstanceId ?? null)}
         >
-          View live output
+          {t('agentProgressCard.viewLiveOutput')}
         </Button>
       </div>
     </div>

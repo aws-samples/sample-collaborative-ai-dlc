@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { CheckCircle2, CircleAlert, Loader2 } from 'lucide-react';
@@ -7,7 +9,9 @@ import { Card } from '@/components/ui/card';
 type Status = 'loading' | 'success' | 'error' | 'custom';
 
 const BACK_LABELS: Record<string, string> = {
-  '/dashboard': 'Back to spaces',
+  get '/dashboard'() {
+    return uiI18n.t('space.back');
+  },
 };
 
 interface Props {
@@ -36,6 +40,7 @@ export function OAuthCallbackShell({
   backTo,
   children,
 }: Props) {
+  const { t } = useTranslation();
   return (
     <main className="min-h-dvh flex items-center justify-center bg-background p-4">
       <Card className="w-full max-w-md space-y-3 p-6 text-center" aria-live="polite">
@@ -45,26 +50,32 @@ export function OAuthCallbackShell({
               aria-hidden="true"
               className="mx-auto h-5 w-5 text-muted-foreground motion-safe:animate-spin"
             />
-            <h1 className="font-semibold">{loadingMessage ?? `Connecting ${providerLabel}…`}</h1>
+            <h1 className="font-semibold">
+              {loadingMessage ?? t('oAuthCallbackShell.connectingProviderLabel', { providerLabel })}
+            </h1>
           </>
         )}
         {status === 'success' && (
           <>
             <CheckCircle2 aria-hidden="true" className="mx-auto h-6 w-6 text-primary" />
-            <h1 className="font-semibold">{successMessage ?? `${providerLabel} connected`}</h1>
+            <h1 className="font-semibold">
+              {successMessage ?? t('oauthCallbackShell.connected', { providerLabel })}
+            </h1>
           </>
         )}
         {status === 'error' && (
           <>
             <CircleAlert aria-hidden="true" className="mx-auto h-6 w-6 text-destructive" />
-            <h1 className="font-semibold">{providerLabel} connection incomplete</h1>
+            <h1 className="font-semibold">
+              {providerLabel} {t('oAuthCallbackShell.connectionIncomplete')}
+            </h1>
             {errorMessage && (
               <p className="break-words text-sm text-muted-foreground">{errorMessage}</p>
             )}
             {backTo && (
               <Button asChild variant="outline">
                 <Link to={backTo} replace>
-                  {BACK_LABELS[backTo] ?? 'Back to space settings'}
+                  {BACK_LABELS[backTo] ?? t('oAuthCallbackShell.backToSpaceSettings')}
                 </Link>
               </Button>
             )}

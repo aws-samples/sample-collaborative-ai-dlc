@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useYjsDocument } from './useYjsDocument';
 import { generateColor } from '../utils/colors';
@@ -48,7 +49,7 @@ export function usePresence(documentId: string, currentUser: { id: string; name:
         if (p || u) {
           result.push({
             userId: p?.userId || String(clientId),
-            name: p?.name || u?.name || 'Anonymous',
+            name: p?.name || u?.name || uiI18n.t('collaborativeTextarea.anonymous'),
             color: p?.color || u?.color || '#888',
             cursor: state.cursor,
             activity: p?.activity || 'idle',

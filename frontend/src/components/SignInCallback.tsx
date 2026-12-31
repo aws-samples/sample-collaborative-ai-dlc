@@ -4,6 +4,7 @@
 // returns to the settings page after a short delay. `exchange` is what
 // differs per provider: how it reads an error of the provider and which
 // service redeems the code. It must not change between renders.
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { OAuthCallbackShell } from '@/components/OAuthCallbackShell';
@@ -44,7 +45,9 @@ export function SignInCallback({
       (error) => {
         if (!active) return;
         const message =
-          error instanceof Error ? error.message : `Could not connect ${providerLabel}.`;
+          error instanceof Error
+            ? error.message
+            : uiI18n.t('signInCallback.couldNotConnect', { providerLabel });
         setResult({ error: message });
       },
     );
@@ -61,13 +64,15 @@ export function SignInCallback({
   if (result.success) return <OAuthCallbackShell status="success" providerLabel={providerLabel} />;
   return (
     <OAuthCallbackShell status="custom" providerLabel={providerLabel}>
-      <h1 className="font-semibold">{providerLabel} connection incomplete</h1>
+      <h1 className="font-semibold">
+        {uiI18n.t('signInCallback.connectionIncomplete', { providerLabel })}
+      </h1>
       <p role="alert" className="text-sm text-muted-foreground">
         {result.error}
       </p>
       <Button asChild variant="outline">
         <Link to={returnPath} replace>
-          Back to {returnLabel}
+          {uiI18n.t('navigation.backToPage', { page: returnLabel })}
         </Link>
       </Button>
     </OAuthCallbackShell>

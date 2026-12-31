@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Upload / list / delete a project's custom agent rules — user-uploaded .md
 // reference docs (coding standards, API references, framework guidelines)
 // injected into the agent context at run time.
@@ -55,11 +57,12 @@ export function CustomRulesSection({
   onRefresh,
   canEdit,
   description,
-  title = 'Custom Agent Rules',
+  title = uiI18n.t('customRulesSection.customAgentRules'),
   onSuccess,
   onError,
   onClearMessages,
 }: Props) {
+  const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [confirmReplace, setConfirmReplace] = useState<{
@@ -83,7 +86,9 @@ export function CustomRulesSection({
       const missing = files.filter((f) => !urlByName.has(f.name));
       if (missing.length > 0) {
         throw new Error(
-          `Server did not return upload URLs for: ${missing.map((f) => f.name).join(', ')}`,
+          t('customRulesSection.serverDidNotReturnUploadURLsFor', {
+            value: missing.map((f) => f.name).join(', '),
+          }),
         );
       }
 
@@ -121,15 +126,23 @@ export function CustomRulesSection({
       const succeededCount = uploaded.length;
       if (failed.length === 0) {
         success(
-          succeededCount === 1 ? `Uploaded ${files[0].name}` : `Uploaded ${succeededCount} files`,
+          succeededCount === 1
+            ? t('customRulesSection.uploadedName', { name: files[0].name })
+            : t('customRulesSection.uploadedSucceededCountFiles', { succeededCount }),
         );
       } else if (succeededCount > 0) {
-        fail(`Uploaded ${succeededCount} of ${files.length}. Failed: ${failed.join(', ')}`);
+        fail(
+          t('customRulesSection.uploadedSucceededCountOfLengthFailedValue', {
+            succeededCount,
+            length: files.length,
+            value: failed.join(', '),
+          }),
+        );
       } else {
-        fail(`Upload failed for: ${failed.join(', ')}`);
+        fail(t('customRulesSection.uploadFailedForValue', { value: failed.join(', ') }));
       }
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to upload files');
+      fail(err instanceof Error ? err.message : t('customRulesSection.failedToUploadFiles'));
     } finally {
       setUploading(false);
     }
@@ -146,11 +159,16 @@ export function CustomRulesSection({
     const valid: File[] = [];
     for (const file of picked) {
       if (!file.name.toLowerCase().endsWith('.md')) {
-        errors.push(`"${file.name}" is not a Markdown file (.md required)`);
+        errors.push(uiI18n.t('customRulesSection.nameIsNotAMarkdownFileMd', { name: file.name }));
         continue;
       }
       if (file.size > MAX_FILE_SIZE) {
-        errors.push(`"${file.name}" is ${(file.size / 1024).toFixed(1)} KB. Maximum is 100 KB.`);
+        errors.push(
+          uiI18n.t('customRulesSection.nameIsValueKBMaximumIs100', {
+            name: file.name,
+            value: (file.size / 1024).toFixed(1),
+          }),
+        );
         continue;
       }
       valid.push(file);
@@ -166,7 +184,12 @@ export function CustomRulesSection({
     const newCount = valid.length - conflicts.length;
     const projectedTotal = docs.length + newCount;
     if (projectedTotal > MAX_CUSTOM_RULES) {
-      fail(`Maximum ${MAX_CUSTOM_RULES} custom rules (would result in ${projectedTotal})`);
+      fail(
+        t('customRulesSection.maximumMAXCUSTOMRULESCustomRulesWould', {
+          MAX_CUSTOM_RULES,
+          projectedTotal,
+        }),
+      );
       return;
     }
 
@@ -184,9 +207,9 @@ export function CustomRulesSection({
       const nextDocs = docs.filter((d) => d.filename !== filename);
       await onCommit(nextDocs.map((d) => ({ filename: d.filename })));
       await onRefresh();
-      success(`Deleted ${filename}`);
+      success(t('customRulesSection.deletedFilename', { filename }));
     } catch (err) {
-      fail(err instanceof Error ? err.message : 'Failed to delete file');
+      fail(err instanceof Error ? err.message : t('customRulesSection.failedToDeleteFile'));
     } finally {
       setUploading(false);
       setConfirmDelete(null);
@@ -209,12 +232,14 @@ export function CustomRulesSection({
         onClick={() => fileInputRef.current?.click()}
         disabled={uploading || docs.length >= MAX_CUSTOM_RULES}
         title={
-          docs.length >= MAX_CUSTOM_RULES ? `Maximum ${MAX_CUSTOM_RULES} documents` : undefined
+          docs.length >= MAX_CUSTOM_RULES
+            ? t('customRulesSection.maximumMAXCUSTOMRULESDocuments', { MAX_CUSTOM_RULES })
+            : undefined
         }
         className="gap-1.5"
       >
         <Upload className="h-3.5 w-3.5" />
-        {uploading ? 'Uploading…' : 'Upload File'}
+        {uploading ? t('customRulesSection.uploading') : t('customRulesSection.uploadFile')}
       </Button>
     </>
   ) : null;
@@ -226,13 +251,18 @@ export function CustomRulesSection({
         title={title}
         description={
           canEdit
-            ? `${description} Maximum ${MAX_CUSTOM_RULES} documents, 100 KB each. Only .md files.`
+            ? uiI18n.t('customRulesSection.descriptionMaximumMAXCUSTOMRULESDocuments100', {
+                description,
+                MAX_CUSTOM_RULES,
+              })
             : description
         }
         headerAction={uploadButton}
       >
         {docs.length === 0 ? (
-          <p className="text-sm text-muted-foreground text-center py-4">No custom rules.</p>
+          <p className="text-sm text-muted-foreground text-center py-4">
+            {t('customRulesSection.noCustomRules')}
+          </p>
         ) : (
           <div className="divide-y divide-border border rounded-md">
             {docs.map((doc) => (
@@ -246,7 +276,7 @@ export function CustomRulesSection({
                       variant="ghost"
                       className="h-7 w-7 text-muted-foreground hover:text-foreground"
                       disabled={!doc.downloadUrl}
-                      title="Download"
+                      title={t('discussionAttachmentCards.download')}
                     >
                       {doc.downloadUrl ? (
                         <a
@@ -267,7 +297,7 @@ export function CustomRulesSection({
                       className="h-7 w-7 text-muted-foreground hover:text-destructive"
                       onClick={() => setConfirmDelete(doc.filename)}
                       disabled={uploading}
-                      title="Delete"
+                      title={t('composer.delete')}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -290,23 +320,23 @@ export function CustomRulesSection({
           <AlertDialogHeader>
             <AlertDialogTitle>
               {confirmReplace && confirmReplace.conflicts.length === 1
-                ? 'Replace File?'
-                : 'Replace Files?'}
+                ? t('customRulesSection.replaceFile')
+                : t('customRulesSection.replaceFiles')}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmReplace && (
                 <>
                   {confirmReplace.conflicts.length === 1 ? (
                     <>
-                      A file named{' '}
+                      {t('customRulesSection.aFileNamed')}{' '}
                       <span className="font-mono font-semibold text-foreground">
                         {confirmReplace.conflicts[0]}
                       </span>{' '}
-                      already exists. Replace it with the new upload?
+                      {t('customRulesSection.alreadyExistsReplaceItWithTheNew')}
                     </>
                   ) : (
                     <>
-                      The following files already exist and will be replaced:
+                      {t('customRulesSection.theFollowingFilesAlreadyExistAndWill')}
                       <ul className="mt-2 list-disc list-inside font-mono text-foreground">
                         {confirmReplace.conflicts.map((name) => (
                           <li key={name}>{name}</li>
@@ -319,7 +349,7 @@ export function CustomRulesSection({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             {confirmReplace && confirmReplace.conflicts.length < confirmReplace.files.length && (
               <AlertDialogAction
                 onClick={() => {
@@ -331,7 +361,7 @@ export function CustomRulesSection({
                   }
                 }}
               >
-                Skip Conflicts
+                {t('customRulesSection.skipConflicts')}
               </AlertDialogAction>
             )}
             <AlertDialogAction
@@ -343,7 +373,9 @@ export function CustomRulesSection({
                 }
               }}
             >
-              {confirmReplace && confirmReplace.conflicts.length === 1 ? 'Replace' : 'Replace All'}
+              {confirmReplace && confirmReplace.conflicts.length === 1
+                ? t('agentSandboxingCard.replace')
+                : t('customRulesSection.replaceAll')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -358,26 +390,26 @@ export function CustomRulesSection({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete File?</AlertDialogTitle>
+            <AlertDialogTitle>{t('customRulesSection.deleteFile')}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirmDelete && (
                 <>
-                  Permanently delete{' '}
-                  <span className="font-mono font-semibold text-foreground">{confirmDelete}</span>?
-                  This cannot be undone.
+                  {t('customRulesSection.permanentlyDelete')}{' '}
+                  <span className="font-mono font-semibold text-foreground">{confirmDelete}</span>
+                  {t('customRulesSection.thisCannotBeUndone')}
                 </>
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
                 if (confirmDelete) handleDelete(confirmDelete);
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Delete
+              {t('composer.delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useId, useState } from 'react';
 import type React from 'react';
 import { CheckCircle2, Lock } from 'lucide-react';
@@ -6,13 +7,14 @@ import { Disclosure } from '@/components/ui/disclosure';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/contexts/AuthContext';
-import { PASSWORD_POLICY_HINT, passwordPolicyError } from '@/lib/passwordPolicy';
+import { passwordPolicyError } from '@/lib/passwordPolicy';
 
 // Change the sign-in password of a local Cognito account. Federated users are
 // not offered this: their credentials belong to the external identity provider.
 // Collapsed by default: changing a password is rare, and an open form of empty
 // secret fields is not the account page's first question.
 export function ChangePasswordCard() {
+  const { t } = useTranslation();
   const { changePassword } = useAuth();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -26,10 +28,10 @@ export function ChangePasswordCard() {
     e.preventDefault();
     setError('');
     setChanged(false);
-    if (!current) return setError('Enter your current password');
-    if (next !== confirm) return setError('New passwords do not match');
-    if (next === current) return setError('New password must differ from the current one');
-    const policyError = passwordPolicyError(next);
+    if (!current) return setError(t('login.enterCurrent'));
+    if (next !== confirm) return setError(t('login.newMismatch'));
+    if (next === current) return setError(t('login.same'));
+    const policyError = passwordPolicyError(next, t);
     if (policyError) return setError(policyError);
     setSubmitting(true);
     try {
@@ -39,7 +41,7 @@ export function ChangePasswordCard() {
       setConfirm('');
       setChanged(true);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Password change failed');
+      setError(err instanceof Error ? err.message : t('login.changeFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -49,8 +51,8 @@ export function ChangePasswordCard() {
     <Disclosure
       variant="card"
       icon={<Lock />}
-      title="Sign-in password"
-      description="Change the password you use to sign in to AI-DLC."
+      title={t('login.signInPassword')}
+      description={t('login.changeHint')}
       headingLevel={2}
     >
       <form onSubmit={handleSubmit} className="max-w-sm space-y-3">
@@ -61,11 +63,11 @@ export function ChangePasswordCard() {
         )}
         {changed && (
           <p role="status" className="flex items-center gap-1.5 text-sm text-agent-success-fg">
-            <CheckCircle2 className="h-4 w-4" /> Password changed.
+            <CheckCircle2 className="h-4 w-4" /> {t('login.changed')}
           </p>
         )}
         <div>
-          <Label htmlFor={ids.current}>Current password</Label>
+          <Label htmlFor={ids.current}>{t('login.current')}</Label>
           <Input
             id={ids.current}
             type="password"
@@ -77,7 +79,7 @@ export function ChangePasswordCard() {
           />
         </div>
         <div>
-          <Label htmlFor={ids.next}>New password</Label>
+          <Label htmlFor={ids.next}>{t('login.newPassword')}</Label>
           <Input
             id={ids.next}
             type="password"
@@ -89,11 +91,11 @@ export function ChangePasswordCard() {
             className="mt-1"
           />
           <p id={ids.hint} className="mt-1 text-xs text-muted-foreground">
-            {PASSWORD_POLICY_HINT}
+            {t('login.policy')}
           </p>
         </div>
         <div>
-          <Label htmlFor={ids.confirm}>Confirm new password</Label>
+          <Label htmlFor={ids.confirm}>{t('login.confirmNewPassword')}</Label>
           <Input
             id={ids.confirm}
             type="password"
@@ -105,7 +107,7 @@ export function ChangePasswordCard() {
           />
         </div>
         <Button type="submit" size="sm" loading={submitting}>
-          Change password
+          {t('login.change')}
         </Button>
       </form>
     </Disclosure>

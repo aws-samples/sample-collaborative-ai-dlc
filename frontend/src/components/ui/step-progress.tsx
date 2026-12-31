@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -12,8 +13,12 @@ export function StepProgress({
   onStepClick?: (step: number) => void;
   disabled?: boolean;
 }) {
+  const { t } = useTranslation();
   return (
-    <ol aria-label="Steps" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+    <ol
+      aria-label={t('wizard.steps')}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+    >
       {steps.map((label, index) => {
         const n = index + 1;
         const state = step === n ? 'current' : step > n ? 'done' : 'todo';
@@ -30,7 +35,7 @@ export function StepProgress({
             >
               {state === 'done' ? <Check className="h-3.5 w-3.5" /> : n}
             </span>
-            {state === 'done' && <span className="sr-only">Completed: </span>}
+            {state === 'done' && <span className="sr-only">{t('wizard.complete')} </span>}
             <span
               className={cn(
                 state === 'current' ? 'font-medium text-foreground' : 'text-muted-foreground',

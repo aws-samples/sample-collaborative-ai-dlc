@@ -13,6 +13,14 @@ A space is the workspace where intents run. It represents a product, service, or
 
     Spaces were called projects in earlier releases. API routes and stored identifiers keep that name, for example `/projects/{projectId}/…` and the `projectId` field, so you will still see it in API calls, logs, and the [data model](../concepts/data-model.md). Old `/project/…` links in the application redirect to the matching `/space/…` page.
 
+## Display language
+
+Use **Display language** on the sign-in page or in the application header to switch between
+English (the default) and Japanese. The choice is saved in the current browser. Japanese covers
+the main navigation and common space, intent, and review controls; some screens remain in English.
+This setting does not translate user content or agent-generated text. An intent's **Output language**
+controls the agent's artifacts and questions separately.
+
 ## Finding your way
 
 You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. A space you own also shows how many people asked to join it, for example **2 access requests**, with a link to the space's Members settings. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.

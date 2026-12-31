@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { ComponentProps } from 'react';
 import type { Intent } from '@/services/intents';
 import { IntentSourcePicker } from '@/components/IntentSourcePicker';
@@ -37,15 +38,16 @@ export function IntentDraftSource({
   draftReady,
   onSelect,
 }: Props) {
+  const { t } = useTranslation();
   return (
     <Disclosure
       variant="card"
       icon={<Ticket aria-hidden="true" />}
-      title="Start from an issue"
+      title={t('intent.startFromIssue')}
       summary={
         <TrackerSourceLabel projectId={projectId} source={source} selectedIssue={selectedIssue} />
       }
-      description="The issue title and description seed this intent. You can edit both afterwards."
+      description={t('intent.issueSeedHint')}
       headingLevel={2}
       open={open}
       onOpenChange={onOpenChange}
@@ -80,7 +82,11 @@ export function IntentDraftSource({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={editing ? 'Close issue selection' : 'Change source issue'}
+            aria-label={
+              editing
+                ? t('intentDraftSource.closeIssueSelection')
+                : t('intentDraftSource.changeSourceIssue')
+            }
             disabled={disabled || !draftReady}
             onClick={() => onEditingChange(!editing)}
           >

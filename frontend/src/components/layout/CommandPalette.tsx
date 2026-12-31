@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
 import * as VisuallyHidden from '@radix-ui/react-visually-hidden';
@@ -56,80 +58,104 @@ interface PageEntry {
 
 const PAGES: PageEntry[] = [
   {
-    label: 'Spaces',
+    get label() {
+      return uiI18n.t('space.plural');
+    },
     path: '/dashboard',
     icon: LayoutDashboard,
     keywords: ['dashboard', 'home', 'projects', 'list'],
   },
   {
-    label: 'My work',
+    get label() {
+      return uiI18n.t('navigation.myWork');
+    },
     path: '/my-work',
     icon: Inbox,
     keywords: ['inbox', 'attention', 'questions'],
   },
   {
-    label: 'Notifications',
+    get label() {
+      return uiI18n.t('navigation.notifications');
+    },
     path: '/notifications',
     icon: Bell,
     keywords: ['bell', 'unread', 'mentions', 'replies'],
   },
   {
-    label: 'Browse spaces',
+    get label() {
+      return uiI18n.t('navigation.browseSpaces');
+    },
     path: '/browse-spaces',
     icon: Compass,
     keywords: ['discover', 'find', 'join', 'request access', 'directory'],
   },
   {
-    label: 'Workflows',
+    get label() {
+      return uiI18n.t('navigation.workflows');
+    },
     path: '/workflows',
     icon: Workflow,
     keywords: ['authoring', 'composer', 'phases', 'stages'],
     adminOnly: true,
   },
   {
-    label: 'Block library',
+    get label() {
+      return uiI18n.t('palette.blocks');
+    },
     path: '/blocks/stage',
     icon: Blocks,
     keywords: ['authoring', 'blocks', 'stages', 'sensors', 'personas', 'reviewers'],
     adminOnly: true,
   },
   {
-    label: 'Admin › Users',
+    get label() {
+      return uiI18n.t('palette.users');
+    },
     path: '/admin?tab=users',
     icon: Users,
     keywords: ['admin', 'settings', 'members', 'administrators', 'invite', 'roles'],
     adminOnly: true,
   },
   {
-    label: 'Admin › Agents',
+    get label() {
+      return uiI18n.t('palette.agents');
+    },
     path: '/admin?tab=agents',
     icon: Bot,
     keywords: ['admin', 'settings', 'cli', 'claude', 'codex', 'kiro', 'models', 'sandboxing'],
     adminOnly: true,
   },
   {
-    label: 'Admin › Environments',
+    get label() {
+      return uiI18n.t('palette.environments');
+    },
     path: '/admin?tab=environments',
     icon: Container,
     keywords: ['admin', 'settings', 'runtime', 'sandbox', 'docker', 'image', 'revisions'],
     adminOnly: true,
   },
   {
-    label: 'Admin › Tools',
+    get label() {
+      return uiI18n.t('palette.tools');
+    },
     path: '/admin?tab=environments&subtab=tools',
     icon: Wrench,
     keywords: ['admin', 'settings', 'mcp', 'registry', 'packages', 'environments'],
     adminOnly: true,
   },
   {
-    label: 'Admin › AI-DLC versions',
+    get label() {
+      return uiI18n.t('palette.versions');
+    },
     path: '/admin?tab=aidlc-versions',
     icon: Layers,
     keywords: ['admin', 'settings', 'releases', 'framework', 'method', 'upgrade', 'aidlc'],
     adminOnly: true,
   },
   {
-    label: 'Admin › Source control',
+    get label() {
+      return uiI18n.t('palette.source');
+    },
     path: '/admin?tab=source-control',
     icon: GitBranch,
     keywords: [
@@ -146,14 +172,18 @@ const PAGES: PageEntry[] = [
     adminOnly: true,
   },
   {
-    label: 'Admin › Trackers',
+    get label() {
+      return uiI18n.t('palette.trackers');
+    },
     path: '/admin?tab=trackers',
     icon: ListTodo,
     keywords: ['admin', 'settings', 'jira', 'issues', 'github issues', 'gitlab issues', 'tickets'],
     adminOnly: true,
   },
   {
-    label: 'Account settings',
+    get label() {
+      return uiI18n.t('navigation.accountSettings');
+    },
     path: '/account/settings',
     icon: UserCog,
     keywords: ['profile', 'password', 'theme', 'preferences', 'tokens', 'account'],
@@ -219,6 +249,7 @@ const STATUS_RANK: Partial<Record<string, number>> = {
 const statusRank = (intent: ProjectIntentSummary) => STATUS_RANK[intent.status] ?? 2;
 
 export function CommandPalette({ open, onOpenChange, onCreateSpace }: CommandPaletteProps) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { projects } = useProjectsCache();
   const { isPlatformAdmin } = useAuth();
@@ -301,8 +332,8 @@ export function CommandPalette({ open, onOpenChange, onCreateSpace }: CommandPal
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="overflow-hidden p-0">
         <VisuallyHidden.Root>
-          <DialogTitle>Command palette</DialogTitle>
-          <DialogDescription>Search intents, spaces and pages.</DialogDescription>
+          <DialogTitle>{t('navigation.commandPalette')}</DialogTitle>
+          <DialogDescription>{t('palette.description')}</DialogDescription>
         </VisuallyHidden.Root>
         <Command
           filter={paletteFilter}
@@ -310,12 +341,12 @@ export function CommandPalette({ open, onOpenChange, onCreateSpace }: CommandPal
           onValueChange={highlight}
           className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-group]]:px-2 [&_[cmdk-input-wrapper]_svg]:h-5 [&_[cmdk-input-wrapper]_svg]:w-5 [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-3 [&_[cmdk-item]_svg]:h-5 [&_[cmdk-item]_svg]:w-5"
         >
-          <CommandInput placeholder="Search intents, spaces and pages…" />
+          <CommandInput placeholder={t('palette.search')} />
           <CommandList>
-            <CommandEmpty>No results found.</CommandEmpty>
+            <CommandEmpty>{t('palette.empty')}</CommandEmpty>
 
             {projects.length > 0 && (
-              <CommandGroup heading="Spaces">
+              <CommandGroup heading={t('space.plural')}>
                 {projects.map((p) => (
                   <CommandItem
                     key={p.project.id}
@@ -342,7 +373,7 @@ export function CommandPalette({ open, onOpenChange, onCreateSpace }: CommandPal
             {intents.length > 0 && (
               <>
                 <CommandSeparator />
-                <CommandGroup heading="Intents">
+                <CommandGroup heading={t('intent.plural')}>
                   {intents.map((entry) => (
                     <IntentCommandItem
                       key={`${entry.projectId}:${entry.intent.id}`}
@@ -355,7 +386,7 @@ export function CommandPalette({ open, onOpenChange, onCreateSpace }: CommandPal
             )}
 
             <CommandSeparator />
-            <CommandGroup heading="Pages">
+            <CommandGroup heading={t('palette.pages')}>
               {pages.map((page) => (
                 <PageCommandItem
                   key={page.path}
@@ -366,14 +397,14 @@ export function CommandPalette({ open, onOpenChange, onCreateSpace }: CommandPal
             </CommandGroup>
 
             <CommandSeparator />
-            <CommandGroup heading="Actions">
+            <CommandGroup heading={t('palette.actions')}>
               <CommandItem
                 value="action:create-space"
                 keywords={['new space', 'create space', 'project']}
                 onSelect={() => runCommand(onCreateSpace)}
               >
                 <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
-                Create new space
+                {t('palette.create')}
               </CommandItem>
             </CommandGroup>
           </CommandList>
@@ -384,9 +415,10 @@ export function CommandPalette({ open, onOpenChange, onCreateSpace }: CommandPal
 }
 
 function IntentCommandItem({ entry, onSelect }: { entry: IntentEntry; onSelect: () => void }) {
+  const { t } = useTranslation();
   const { projectId, intent, spaceName, path } = entry;
   const derived = useIntentStatus(projectId, intent);
-  const title = intent.title ?? 'Intent';
+  const title = intent.title ?? t('intent.singular');
   const statusLabel = intentStatusLabel(derived);
 
   return (

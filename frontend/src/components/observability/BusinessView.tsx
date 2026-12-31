@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -12,6 +13,7 @@ interface Props {
 
 // Never returns null — always renders something
 export function BusinessView({ projects, stuckDetections, velocityMap }: Props) {
+  const { t } = useTranslation();
   const { highlights, lowlights, risks, actions } = buildInsights(
     projects,
     stuckDetections,
@@ -23,16 +25,18 @@ export function BusinessView({ projects, stuckDetections, velocityMap }: Props) 
       <CardHeader className="pb-2 pt-3 px-4">
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold tracking-wider text-muted-foreground uppercase">
-            Business View
+            {t('businessView.businessView')}
           </span>
-          <span className="text-[10px] text-muted-foreground/50">L3 · AWS Insights</span>
+          <span className="text-[10px] text-muted-foreground/50">
+            {t('businessView.l3AWSInsights')}
+          </span>
         </div>
       </CardHeader>
       <CardContent className="px-4 pb-4 space-y-3">
         {highlights.length > 0 && (
           <Section
             icon={<CheckCircle2 className="h-3.5 w-3.5 text-green-600" />}
-            label="Highlights"
+            label={t('businessView.highlights')}
             labelClass="text-green-700 dark:text-green-400"
           >
             {highlights.map((h, i) => (
@@ -43,7 +47,7 @@ export function BusinessView({ projects, stuckDetections, velocityMap }: Props) 
         {lowlights.length > 0 && (
           <Section
             icon={<Info className="h-3.5 w-3.5 text-yellow-500" />}
-            label="Lowlights"
+            label={t('businessView.lowlights')}
             labelClass="text-yellow-700 dark:text-yellow-400"
           >
             {lowlights.map((l, i) => (
@@ -54,7 +58,7 @@ export function BusinessView({ projects, stuckDetections, velocityMap }: Props) 
         {risks.length > 0 && (
           <Section
             icon={<AlertTriangle className="h-3.5 w-3.5 text-red-500" />}
-            label="Risks"
+            label={t('businessView.risks')}
             labelClass="text-red-600 dark:text-red-400"
           >
             {risks.map((r, i) => (
@@ -73,7 +77,7 @@ export function BusinessView({ projects, stuckDetections, velocityMap }: Props) 
         {actions.length > 0 && (
           <Section
             icon={<Info className="h-3.5 w-3.5 text-blue-500" />}
-            label="Action Items"
+            label={t('businessView.actionItems')}
             labelClass="text-blue-600 dark:text-blue-400"
           >
             {actions.map((a, i) => (

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { trackersService } from '@/services/trackers';
@@ -11,6 +12,7 @@ import { Button } from '@/components/ui/button';
 type Status = 'loading' | 'choose' | 'finalizing' | 'success' | 'error';
 
 export default function JiraCallback() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [finalState, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +49,7 @@ export default function JiraCallback() {
       setStatus('success');
     } catch (err) {
       setStatus('error');
-      setError(err instanceof Error ? err.message : 'Failed to finalize');
+      setError(err instanceof Error ? err.message : t('jiraCallback.failedToFinalize'));
     }
   };
 
@@ -57,7 +59,7 @@ export default function JiraCallback() {
       <OAuthCallbackShell
         status="loading"
         providerLabel={meta.displayName}
-        loadingMessage={status === 'finalizing' ? 'Finalizing...' : undefined}
+        loadingMessage={status === 'finalizing' ? t('jiraCallback.finalizing') : undefined}
       />
     );
   }
@@ -83,9 +85,9 @@ export default function JiraCallback() {
     <OAuthCallbackShell status="custom" providerLabel={meta.displayName}>
       {choice && (
         <div className="text-left">
-          <h2 className="text-lg font-semibold mb-1">Pick an Atlassian site</h2>
+          <h2 className="text-lg font-semibold mb-1">{t('jiraCallback.pickAnAtlassianSite')}</h2>
           <p className="text-sm text-muted-foreground mb-4">
-            Your account has access to multiple Atlassian sites. Choose which one to connect.
+            {t('jiraCallback.yourAccountHasAccessToMultipleAtlassian')}
           </p>
           <div className="space-y-2 mb-4">
             {choice.resources.map((r) => (
@@ -114,10 +116,10 @@ export default function JiraCallback() {
               onClick={() => navigate(back, { replace: true })}
               variant="outline"
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="button" onClick={handleConfirm} disabled={!chosenCloudId}>
-              Connect
+              {t('jiraCallback.connect')}
             </Button>
           </div>
         </div>

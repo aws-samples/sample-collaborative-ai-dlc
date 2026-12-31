@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   createContext,
   useCallback,
@@ -29,11 +30,12 @@ const SpacePermissionsContext = createContext({
 export const useSpacePermissions = () => useContext(SpacePermissionsContext);
 
 export function SpacePermissionsNotice() {
+  const { t } = useTranslation();
   const { role } = useSpacePermissions();
   if (role !== 'viewer') return null;
   return (
     <div role="status" className="border-b bg-muted px-4 py-2 text-sm text-muted-foreground">
-      You have view-only access to this space.
+      {t('discussionPanel.youHaveViewOnlyAccessToThis')}
     </div>
   );
 }

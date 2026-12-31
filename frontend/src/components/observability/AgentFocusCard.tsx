@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -34,36 +36,46 @@ const STATUS_CONFIG: Record<string, { icon: typeof Loader2; className: string; l
   running: {
     icon: Loader2,
     className: 'bg-agent-running/15 text-agent-running border-agent-running/30',
-    label: 'Running',
+    get label() {
+      return uiI18n.t('status.running');
+    },
   },
   waiting: {
     icon: MessageCircleQuestion,
     className: 'bg-agent-waiting/15 text-agent-waiting border-agent-waiting/30',
-    label: 'Waiting',
+    get label() {
+      return uiI18n.t('status.waiting');
+    },
   },
   completed: {
     icon: CheckCircle2,
     className: 'bg-agent-success/15 text-agent-success border-agent-success/30',
-    label: 'Completed',
+    get label() {
+      return uiI18n.t('work.completed');
+    },
   },
   failed: {
     icon: XCircle,
     className: 'bg-agent-error/15 text-agent-error border-agent-error/30',
-    label: 'Failed',
+    get label() {
+      return uiI18n.t('work.failed');
+    },
   },
   passed: {
     icon: CheckCircle2,
     className: 'bg-agent-success/15 text-agent-success border-agent-success/30',
-    label: 'Passed',
+    get label() {
+      return uiI18n.t('status.passed');
+    },
   },
 };
 
 function timeAgo(ts: number): string {
   const s = Math.floor((Date.now() - ts) / 1000);
   if (s < 5) return 'now';
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  return `${Math.floor(s / 3600)}h ago`;
+  if (s < 60) return uiI18n.t('agentFocusCard.sSAgo', { s });
+  if (s < 3600) return uiI18n.t('time.minutes', { value: Math.floor(s / 60) });
+  return uiI18n.t('time.hours', { value: Math.floor(s / 3600) });
 }
 
 export function AgentFocusCard({
@@ -78,6 +90,7 @@ export function AgentFocusCard({
   sprint,
   velocity,
 }: Props) {
+  const { t } = useTranslation();
   const cfg = agentStatus ? STATUS_CONFIG[agentStatus] : null;
   const focus =
     agentStatus === 'running' ? buildFocusSentence(agentType, sprint, progress, lastTool) : null;
@@ -103,7 +116,8 @@ export function AgentFocusCard({
           className="gap-1 text-[10px] h-5 font-bold shrink-0 bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-200 border-yellow-400 animate-pulse"
         >
           <AlertTriangle className="h-3 w-3" />
-          {pendingQuestions} question{pendingQuestions > 1 ? 's' : ''} blocking
+          {pendingQuestions} {uiI18n.t('quantities.questionLabel', { count: pendingQuestions })}{' '}
+          {t('stageReviewPanel.blocking')}
         </Badge>
       )}
       {branch && (
@@ -129,7 +143,7 @@ export function AgentFocusCard({
       {velocity ? (
         <span className={cn('flex items-center gap-1 text-[10px]', trendColor)}>
           <TrendIcon className="h-3 w-3" />
-          {velocity.tasksPerHour} tasks/hr
+          {velocity.tasksPerHour} {t('agentFocusCard.tasksHr')}
           {velocity.trendPct !== 0 && (
             <span>
               ({velocity.trendPct > 0 ? '+' : ''}
@@ -138,7 +152,9 @@ export function AgentFocusCard({
           )}
         </span>
       ) : agentStatus === 'running' && (progress?.taskCount ?? 0) > 0 ? (
-        <span className="text-[10px] text-muted-foreground/40 italic">estimating velocity...</span>
+        <span className="text-[10px] text-muted-foreground/40 italic">
+          {t('agentFocusCard.estimatingVelocity')}
+        </span>
       ) : null}
       {cfg && (
         <Badge

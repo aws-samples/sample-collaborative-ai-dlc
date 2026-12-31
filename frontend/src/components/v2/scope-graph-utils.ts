@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { CompiledWorkflow } from '@/services/workflows';
 import type { StageState } from '@/services/intents';
 
@@ -25,11 +26,11 @@ export function groupDependencies(edges: CompiledWorkflow['graph']['edges']) {
         relations.map((edge) =>
           edge.kind === 'data'
             ? edge.artifact
-              ? `Document: ${edge.artifact}`
-              : 'Document dependency'
+              ? uiI18n.t('scope-graph-utils.documentArtifact', { artifact: edge.artifact })
+              : uiI18n.t('scope-graph-utils.documentDependency')
             : edge.kind === 'blocks'
-              ? 'Blocking dependency'
-              : 'Prerequisite',
+              ? uiI18n.t('intentPhaseDiagram.blockingDependency')
+              : uiI18n.t('intentPhaseDiagram.prerequisite'),
         ),
       ),
     ],
@@ -98,13 +99,13 @@ export const PHASE_COLORS: Record<string, string> = {
   '05': '#ec4899',
 };
 
-export const PHASE_LABELS: Record<string, string> = {
-  '01': '1 · Init',
-  '02': '2 · Ideation',
-  '03': '3 · Inception',
-  '04': '4 · Construction',
-  '05': '5 · Operation',
-};
+export const PHASE_LABEL_KEYS = {
+  '01': 'workflowScopeGraph.init',
+  '02': 'workflowScopeGraph.ideation',
+  '03': 'workflowScopeGraph.inception',
+  '04': 'workflowScopeGraph.construction',
+  '05': 'workflowScopeGraph.operation',
+} as const;
 
 export const PHASE_ORDER = ['01', '02', '03', '04', '05'] as const;
 

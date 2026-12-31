@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import type { TimelineEvent } from '../services/timelineEvents';
 import { useQuestionLink } from '../hooks/useQuestionAnchor';
@@ -26,25 +28,34 @@ function relativeTime(timestamp: string): string {
   const then = new Date(timestamp).getTime();
   const diff = now - then;
   const seconds = Math.floor(diff / 1000);
-  if (seconds < 60) return 'just now';
+  if (seconds < 60) return uiI18n.t('time.now');
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return uiI18n.t('timelinePanel.minutesMAgo', { minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return uiI18n.t('timelinePanel.hoursHAgo', { hours });
   const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+  return uiI18n.t('timelinePanel.daysDAgo', { days });
 }
 
 export function TimelinePanel({ events, loading }: Props) {
+  const { t } = useTranslation();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const openQuestion = useQuestionLink();
 
   if (loading) {
-    return <div className="text-center text-muted-foreground text-sm py-4">Loading...</div>;
+    return (
+      <div className="text-center text-muted-foreground text-sm py-4">
+        {t('timelinePanel.loading')}
+      </div>
+    );
   }
 
   if (events.length === 0) {
-    return <p className="text-center py-4 text-muted-foreground text-sm">No events yet</p>;
+    return (
+      <p className="text-center py-4 text-muted-foreground text-sm">
+        {t('timelinePanel.noEventsYet')}
+      </p>
+    );
   }
 
   return (
@@ -65,7 +76,7 @@ export function TimelinePanel({ events, loading }: Props) {
                 <button
                   type="button"
                   onClick={() => openQuestion(event.questionId!)}
-                  title="Go to question"
+                  title={t('timelinePanel.goToQuestion')}
                   className="text-sm leading-tight text-left hover:underline cursor-pointer"
                 >
                   {event.title}
@@ -78,7 +89,9 @@ export function TimelinePanel({ events, loading }: Props) {
                   {relativeTime(event.timestamp)}
                 </span>
                 {event.userName && (
-                  <span className="text-xs text-muted-foreground">by {event.userName}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {t('timelinePanel.by')} {event.userName}
+                  </span>
                 )}
               </div>
               {event.detail && (
@@ -86,7 +99,7 @@ export function TimelinePanel({ events, loading }: Props) {
                   onClick={() => setExpandedId(isExpanded ? null : event.id)}
                   className="text-xs text-primary mt-1 hover:underline"
                 >
-                  {isExpanded ? 'Hide details' : 'Show details'}
+                  {isExpanded ? t('timelinePanel.hideDetails') : t('timelinePanel.showDetails')}
                 </button>
               )}
               {isExpanded && event.detail && (

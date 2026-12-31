@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   SpacePermissionsProvider,
   SpacePermissionsNotice,
@@ -232,11 +233,12 @@ type EdgeHandleProps = Pick<
 >;
 
 function SidebarEdgeHandle(props: EdgeHandleProps) {
+  const { t } = useTranslation();
   return (
     <PanelEdgeHandle
       {...props}
       side="left"
-      name="sidebar"
+      name={t('shell.sidebar')}
       shortcutHint="⌘B"
       keyShortcuts="Meta+B Control+B"
       controls="app-sidebar"
@@ -246,12 +248,13 @@ function SidebarEdgeHandle(props: EdgeHandleProps) {
 
 /** The activity grip also says when an agent is running behind the fold. */
 function ActivityEdgeHandle(props: EdgeHandleProps) {
+  const { t } = useTranslation();
   const intent = useIntentOptional();
   return (
     <PanelEdgeHandle
       {...props}
       side="right"
-      name="activity"
+      name={t('shell.activity')}
       shortcutHint="⌥⌘B"
       keyShortcuts="Alt+Meta+B Alt+Control+B"
       controls={ACTIVITY_PANEL_ID}
@@ -282,6 +285,7 @@ export function AppShell() {
 }
 
 function AppShellLayout() {
+  const { t } = useTranslation();
   const { sprintId, projectId, intentId } = useParams<{
     sprintId: string;
     projectId: string;
@@ -513,9 +517,7 @@ function AppShellLayout() {
     const frame = window.requestAnimationFrame(() => {
       const overlay = activityOverlayRef.current;
       if (!overlay) return;
-      const closeButton = overlay.querySelector<HTMLElement>(
-        '[aria-label="Close activity panel"], [aria-label="Close discussion"]',
-      );
+      const closeButton = overlay.querySelector<HTMLElement>('[data-panel-close]');
       (closeButton ?? overlay).focus();
       shouldFocusActivityOverlayRef.current = false;
     });
@@ -587,7 +589,7 @@ function AppShellLayout() {
                   }}
                   className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
                 >
-                  Skip to content
+                  {t('shell.skip')}
                 </a>
                 {/* Header. It has no panel toggles: a side panel opens and closes
                 from the grip on its edge. */}
@@ -605,7 +607,7 @@ function AppShellLayout() {
                   {showSidebar && panelsInline && (
                     <aside
                       id="app-sidebar"
-                      aria-label="Main navigation"
+                      aria-label={t('shell.main')}
                       className="relative flex overflow-hidden"
                     >
                       <AppSidebar onCreateSpace={openCreateSpace} />
@@ -690,7 +692,9 @@ function AppShellLayout() {
                     <PanelEdgeDivider
                       side="right"
                       offset={rightColumn}
-                      label={creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'}
+                      label={
+                        creatingIntent ? t('shell.resizeDiscussion') : t('shell.resizeActivity')
+                      }
                       controls={ACTIVITY_PANEL_ID}
                       width={activityPanel.width}
                       minWidth={ACTIVITY_PANEL_SIZING.minWidth}
@@ -703,7 +707,9 @@ function AppShellLayout() {
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
-                      aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
+                      aria-label={
+                        creatingIntent ? t('shell.discussionPanel') : t('shell.activityPanel')
+                      }
                       // The handle owns the divider. Suppress the panel body's
                       // border here; drawers keep their own edge styling.
                       className="relative flex min-w-0 overflow-hidden shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)] [&>*]:border-l-0"
@@ -729,7 +735,7 @@ function AppShellLayout() {
                       aria-describedby={undefined}
                       className="flex w-72 max-w-[85vw] p-0 [&>button]:hidden"
                     >
-                      <SheetTitle className="sr-only">Main navigation</SheetTitle>
+                      <SheetTitle className="sr-only">{t('shell.main')}</SheetTitle>
                       <div className="flex min-w-0 flex-1 overflow-hidden">
                         <AppSidebar variant="drawer" onCreateSpace={openCreateSpace} />
                       </div>
@@ -759,7 +765,7 @@ function AppShellLayout() {
                         className="flex w-[calc(100%-28px)] max-w-md p-0 sm:max-w-md [&>button]:hidden"
                       >
                         <SheetTitle className="sr-only">
-                          {creatingIntent ? 'Discussion panel' : 'Activity panel'}
+                          {creatingIntent ? t('shell.discussionPanel') : t('shell.activityPanel')}
                         </SheetTitle>
                         <div className="flex min-w-0 flex-1 overflow-hidden">
                           {activityPanelBody}

@@ -1,3 +1,6 @@
+import { workflowStatusLabel } from '@/lib/displayNames';
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -95,6 +98,7 @@ function WorkflowReleaseStatus({
   previewFailed: boolean;
   activeScope: string | null;
 }) {
+  const { t } = useTranslation();
   if (!release) return null;
   if (activeScope && previewSettled && previewFailed)
     return (
@@ -103,7 +107,7 @@ function WorkflowReleaseStatus({
         data-testid="composer-plan-check-unavailable"
         title={release.releaseId}
       >
-        Plan check unavailable: the execution preview couldn&apos;t be loaded
+        {t('composer.noPreview')}
       </span>
     );
   const checked =
@@ -117,8 +121,9 @@ function WorkflowReleaseStatus({
         data-testid="composer-library-release"
         title={release.releaseId}
       >
-        Checked against {release.label}
-        {release.explicit ? ' (selected version)' : ' (stable)'}, as new intents run it
+        {t('composer.checked')} {release.label}
+        {release.explicit ? t('composer.selected') : t('composer.stable')}
+        {t('composer.asRun')}
       </span>
     );
   if (!compiled || !previewSettled) return null;
@@ -129,14 +134,13 @@ function WorkflowReleaseStatus({
       title={release.releaseId}
     >
       {release.label}
-      {release.explicit
-        ? ' could not be checked. The selected version was not substituted.'
-        : " (stable) couldn't be read: checked against the library only, which new intents don't run"}
+      {release.explicit ? t('composer.noCheck') : t('composer.libraryOnly')}
     </span>
   );
 }
 
 export default function WorkflowComposer() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { workflowId } = useParams<{ workflowId: string }>();
   const [searchParams] = useSearchParams();
@@ -228,7 +232,7 @@ export default function WorkflowComposer() {
       setLoadedKey(requestKey);
     } catch (e) {
       if (generation === loadGeneration.current)
-        setError(e instanceof Error ? e.message : 'Failed to load workflow');
+        setError(e instanceof Error ? e.message : uiI18n.t('composer.loadError'));
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
     }
@@ -270,7 +274,7 @@ export default function WorkflowComposer() {
     setSuccess(msg);
     setError(null);
   };
-  const fail = (e: unknown) => setError(e instanceof Error ? e.message : 'Action failed');
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : t('composer.actionError'));
 
   // ── META ──
   const [name, setName] = useState('');
@@ -287,7 +291,7 @@ export default function WorkflowComposer() {
     setSaving(true);
     try {
       await workflowsService.update(workflowId, { name, objective });
-      flash('Saved.');
+      flash(t('composer.saved'));
       await refresh();
     } catch (e) {
       fail(e);
@@ -312,7 +316,7 @@ export default function WorkflowComposer() {
     try {
       const updated = await workflowsService.putPhases(workflowId, nodes);
       setWorkflow(updated);
-      flash('Phase tree updated.');
+      flash(t('composer.updated'));
       await refresh();
     } catch (e) {
       fail(e);
@@ -382,7 +386,7 @@ export default function WorkflowComposer() {
     setSaving(true);
     try {
       await workflowsService.addPlacement(workflowId, { stageId, phasePath: phasePath ?? null });
-      flash('Stage placed.');
+      flash(t('composer.placed'));
       await refresh();
     } catch (e) {
       fail(e);
@@ -530,7 +534,7 @@ export default function WorkflowComposer() {
         });
       }
       for (const u of sourceUpdates) {
-        if (!targetUpdates.some((t) => t.stageId === u.stageId)) {
+        if (!targetUpdates.some((target) => target.stageId === u.stageId)) {
           await workflowsService.updatePlacement(workflowId, u.stageId, { order: u.order });
         }
       }
@@ -553,7 +557,7 @@ export default function WorkflowComposer() {
     setSaving(true);
     try {
       await workflowsService.removePlacement(workflowId, stageId);
-      flash('Placement removed.');
+      flash(t('composer.removed'));
       await refresh();
     } catch (e) {
       fail(e);
@@ -595,7 +599,7 @@ export default function WorkflowComposer() {
         ruleTenant,
         libraryRelease?.releaseId ?? null,
       );
-      flash('Rule attached.');
+      flash(t('composer.attached'));
       await refresh();
     } catch (e) {
       fail(e);
@@ -618,7 +622,7 @@ export default function WorkflowComposer() {
     setSaving(true);
     try {
       await workflowsService.removeRuleRef(workflowId, layer, ruleId);
-      flash('Rule removed.');
+      flash(t('composer.detached'));
       await refresh();
     } catch (e) {
       fail(e);
@@ -665,7 +669,7 @@ export default function WorkflowComposer() {
         await workflowsService.update(workflowId, { defaultScope: scopeId });
       }
       setActiveScope(scopeId);
-      flash('Scope saved.');
+      flash(t('composer.scopeSaved'));
       await refresh();
     } catch (e) {
       fail(e);
@@ -807,9 +811,7 @@ export default function WorkflowComposer() {
           setPreview(null);
           setPreviewFailed(true);
           if (libraryRelease?.explicit) {
-            setPreviewError(
-              `${libraryRelease.label} could not be checked for this scope. The selected version was not substituted.`,
-            );
+            setPreviewError(uiI18n.t('composer.checkError', { release: libraryRelease.label }));
           }
         }
       })
@@ -920,10 +922,10 @@ export default function WorkflowComposer() {
   }, [preview]);
 
   if (loading) {
-    return <div className="text-sm text-muted-foreground">Loading…</div>;
+    return <div className="text-sm text-muted-foreground">{t('wizard.loadingOption')}</div>;
   }
   if (!workflow || !contextReady) {
-    return <div className="text-sm text-destructive">{error ?? 'Not found'}</div>;
+    return <div className="text-sm text-destructive">{error ?? t('composer.missing')}</div>;
   }
 
   const placedStageIds = new Set(workflow.placements.map((p) => p.stageId));
@@ -958,30 +960,25 @@ export default function WorkflowComposer() {
             }
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back
+            {t('common.back')}
           </Button>
           <div className="h-5 w-px bg-border" />
           <h1 className="text-xl font-semibold tracking-tight">{workflow.name}</h1>
           {readOnly && (
             <Badge variant="outline" className="gap-1 text-[10px] ml-auto">
               <Lock className="h-2.5 w-2.5" />
-              SYSTEM · read-only
+              {t('composer.system')}
             </Badge>
           )}
           {saving && (
             <Badge variant="secondary" className="gap-1.5 text-[10px] ml-auto animate-pulse">
               <Loader2 className="h-2.5 w-2.5 animate-spin" />
-              Saving…
+              {t('jira.saving')}
             </Badge>
           )}
         </div>
 
-        {readOnly && (
-          <p className="text-xs text-muted-foreground">
-            This is a shipped baseline workflow and cannot be edited. Fork it from the Workflows
-            list to customize.
-          </p>
-        )}
+        {readOnly && <p className="text-xs text-muted-foreground">{t('composer.baseline')}</p>}
 
         {previewError && (
           <div className="bg-destructive/5 border border-destructive/20 text-destructive px-4 py-3 rounded-md flex items-start gap-2 text-sm">
@@ -1019,7 +1016,7 @@ export default function WorkflowComposer() {
               variant="ghost"
               size="icon"
               className="h-6 w-6"
-              aria-label="Dismiss confirmation"
+              aria-label={t('composer.dismiss')}
               onClick={() => setSuccess(null)}
             >
               <X className="h-3.5 w-3.5" />
@@ -1042,9 +1039,7 @@ export default function WorkflowComposer() {
 
         {!readOnly && workflow.needsDefaultResponsibilities && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
-            <p className="text-sm text-muted-foreground">
-              Published workflow versions retain their stage role mappings and policies.
-            </p>
+            <p className="text-sm text-muted-foreground">{t('composer.mappings')}</p>
             <Button
               variant="outline"
               size="sm"
@@ -1062,9 +1057,7 @@ export default function WorkflowComposer() {
                       : current,
                   );
                   await refresh();
-                  flash(
-                    'Default responsibilities saved in a new workflow version. Custom stages remain unmapped.',
-                  );
+                  flash(t('composer.newVersion'));
                 } catch (err) {
                   fail(err);
                 } finally {
@@ -1072,7 +1065,7 @@ export default function WorkflowComposer() {
                 }
               }}
             >
-              Add default responsibilities
+              {t('composer.defaults')}
             </Button>
           </div>
         )}
@@ -1085,10 +1078,10 @@ export default function WorkflowComposer() {
             }
           >
             <TabsList className="h-9">
-              <TabsTrigger value="compose">Compose</TabsTrigger>
-              <TabsTrigger value="scopes">Scopes</TabsTrigger>
-              <TabsTrigger value="rules">Rules</TabsTrigger>
-              <TabsTrigger value="validate">Validate</TabsTrigger>
+              <TabsTrigger value="compose">{t('navigation.compose')}</TabsTrigger>
+              <TabsTrigger value="scopes">{t('composer.scopes')}</TabsTrigger>
+              <TabsTrigger value="rules">{t('composer.rules')}</TabsTrigger>
+              <TabsTrigger value="validate">{t('composer.validate')}</TabsTrigger>
             </TabsList>
           </Tabs>
 
@@ -1111,7 +1104,7 @@ export default function WorkflowComposer() {
                   disabled={readOnly}
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Add existing stage
+                  {t('composer.addStage')}
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-[28rem] max-w-[calc(100vw-2rem)] p-2">
@@ -1193,9 +1186,7 @@ export default function WorkflowComposer() {
                   onToggleScope={toggleCell}
                 />
               ) : (
-                <p className="p-6 text-sm italic text-muted-foreground">
-                  Place stages and compile the workflow to preview execution.
-                </p>
+                <p className="p-6 text-sm italic text-muted-foreground">{t('composer.preview')}</p>
               )}
               <WorkflowInsights
                 compiled={compiled}
@@ -1258,6 +1249,7 @@ function WorkflowTopBar({
   onObjectiveChange: (objective: string) => void;
   onSaveMeta: () => void;
 }) {
+  const { t } = useTranslation();
   const branchStages =
     preview?.plan?.stages.filter((stage) => stage.forEach === 'unit-of-work') ?? [];
   const degraded = branchStages.filter((stage) => stage.forEachDegraded).length;
@@ -1268,7 +1260,7 @@ function WorkflowTopBar({
     <section className="rounded-md border bg-background p-3">
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-[12rem] flex-[1_1_14rem] space-y-1.5 xl:max-w-[18rem]">
-          <Label className="text-[11px]">Name</Label>
+          <Label className="text-[11px]">{t('composer.name')}</Label>
           <Input
             className="h-8"
             value={name}
@@ -1277,46 +1269,60 @@ function WorkflowTopBar({
           />
         </div>
         <div className="min-w-[18rem] flex-[999_1_24rem] space-y-1.5">
-          <Label className="text-[11px]">Objective</Label>
+          <Label className="text-[11px]">{t('composer.objective')}</Label>
           <Input
             className="h-8"
             value={objective}
             onChange={(e) => onObjectiveChange(e.target.value)}
-            placeholder="The end-to-end outcome this workflow delivers"
+            placeholder={t('composer.outcome')}
             disabled={readOnly}
           />
         </div>
         <div className="flex min-w-[14rem] flex-[1_1_auto] flex-wrap items-center gap-2 sm:justify-end">
           <Badge variant="outline">v{workflow.version}</Badge>
           <Badge variant={workflow.status === 'PUBLISHED' ? 'default' : 'secondary'}>
-            {workflow.status}
+            {workflowStatusLabel(workflow.status)}
           </Badge>
           {workflow.defaultScope && (
-            <Badge variant="outline">Default: {workflow.defaultScope}</Badge>
+            <Badge variant="outline">
+              {t('composer.default')} {workflow.defaultScope}
+            </Badge>
           )}
           <Button size="sm" className="h-8" onClick={onSaveMeta} disabled={readOnly || saving}>
-            {saving ? 'Saving...' : 'Save workflow'}
+            {saving ? t('common.saving') : t('composer.save')}
           </Button>
         </div>
       </div>
 
       <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t pt-3 text-xs">
         <Badge variant={preview?.valid ? 'default' : preview ? 'destructive' : 'outline'}>
-          {preview ? (preview.valid ? 'Valid' : 'Blocked') : 'No scope'}
+          {preview
+            ? preview.valid
+              ? t('composer.valid')
+              : t('status.blocked')
+            : t('composer.noScope')}
         </Badge>
-        {activeScope && <Badge variant="outline">Scope: {activeScope}</Badge>}
+        {activeScope && (
+          <Badge variant="outline">
+            {t('composer.scope')} {activeScope}
+          </Badge>
+        )}
         {preview?.plan && (
           <>
-            <Metric label="Stages" value={String(preview.plan.stages.length)} />
-            <Metric label="Sections" value={String(preview.plan.sections.length)} />
-            <Metric label="Branches" value={String(branchStages.length)} icon="branch" />
-            {degraded > 0 && <Metric label="Degraded" value={String(degraded)} />}
+            <Metric label={t('composer.stages')} value={String(preview.plan.stages.length)} />
+            <Metric label={t('composer.sections')} value={String(preview.plan.sections.length)} />
+            <Metric
+              label={t('composer.branches')}
+              value={String(branchStages.length)}
+              icon="branch"
+            />
+            {degraded > 0 && <Metric label={t('composer.degraded')} value={String(degraded)} />}
           </>
         )}
         {issueCount > 0 && (
           <div className="flex min-w-[12rem] flex-1 items-center gap-2 truncate text-muted-foreground">
             <Badge variant={preview?.errors.length ? 'destructive' : 'outline'}>
-              {issueCount} issue{issueCount === 1 ? '' : 's'}
+              {t('composer.issues', { count: issueCount })}
             </Badge>
             {firstIssue && (
               <span className="truncate">

@@ -1,6 +1,7 @@
 // Account settings → Microsoft Teams: the Microsoft account of the signed-in
 // person, verified by a Microsoft sign-in through the bot a platform
 // administrator connected. Only the display name comes back from the server.
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Unlink } from 'lucide-react';
@@ -50,18 +51,24 @@ export function TeamsAccountCard() {
         data && (
           <ConfigStatusBadge
             status={connected ? 'configured' : 'none'}
-            label={connected ? 'Linked' : data.available ? 'Not linked' : 'Not available'}
+            label={
+              connected
+                ? uiI18n.t('account.linked')
+                : data.available
+                  ? uiI18n.t('account.unlinked')
+                  : uiI18n.t('account.unavailable')
+            }
           />
         )
       }
-      description="Connect your Microsoft account to choose Microsoft Teams for personal notifications."
+      description={uiI18n.t('teamsAccountCard.connectYourMicrosoftAccount')}
     >
       {query.isPending ? (
-        <Skeleton className="h-16 w-full" label="Loading Microsoft Teams account" />
+        <Skeleton className="h-16 w-full" label={uiI18n.t('teamsAccountCard.loadingAccount')} />
       ) : !data ? (
         <div className="flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-destructive">
-            Couldn&apos;t load your Microsoft Teams account.
+            {uiI18n.t('teamsAccountCard.couldNotLoad')}
           </p>
           <Button
             variant="outline"
@@ -69,7 +76,7 @@ export function TeamsAccountCard() {
             onClick={() => void query.refetch()}
             loading={query.isFetching}
           >
-            Try again
+            {uiI18n.t('notifications.tryAgain')}
           </Button>
         </div>
       ) : (
@@ -127,9 +134,7 @@ function TeamsAccount({
     try {
       await action();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not update your Microsoft Teams account.',
-      );
+      setError(err instanceof Error ? err.message : uiI18n.t('teamsAccountCard.couldNotUpdate'));
     } finally {
       setBusy(false);
     }
@@ -151,17 +156,15 @@ function TeamsAccount({
       {hasAccount && <p className="text-sm">{data.account?.displayName}</p>}
       {!data.available ? (
         <p className="text-sm text-muted-foreground">
-          Microsoft Teams is not connected on this platform.
+          {uiI18n.t('teamsAccountCard.notConnectedOnPlatform')}
         </p>
       ) : !connected ? (
         <p className="text-sm text-muted-foreground">
-          Sign in with your work Microsoft account to verify it.
+          {uiI18n.t('teamsAccountCard.signInWithWorkAccount')}
         </p>
       ) : (
         <p className="text-sm text-muted-foreground">
-          Messages arrive in your chat with the bot in Microsoft Teams. If none arrive, ask your
-          Teams administrator to install the Teams app of the bot for you, or add it yourself in
-          Teams.
+          {uiI18n.t('teamsAccountCard.messagesArriveInChat')}
         </p>
       )}
       {error && (
@@ -171,9 +174,9 @@ function TeamsAccount({
       )}
       {isRefreshFailed && (
         <p role="alert" className="text-sm text-destructive">
-          Couldn&apos;t refresh your Microsoft Teams account.{' '}
+          {uiI18n.t('teamsAccountCard.couldNotRefresh')}{' '}
           <button className="underline" onClick={onRetry}>
-            Try again
+            {uiI18n.t('notifications.tryAgain')}
           </button>
         </p>
       )}
@@ -186,13 +189,13 @@ function TeamsAccount({
             onClick={() => void connect()}
           >
             <DecorativeMsIcon className="h-4 w-4" />
-            Connect Microsoft Teams
+            {uiI18n.t('teamsAccountCard.connectMicrosoftTeams')}
           </Button>
         )}
         {hasAccount && (
           <Button variant="outline" disabled={busy} onClick={() => void disconnect()}>
             <Unlink aria-hidden="true" className="h-4 w-4" />
-            Unlink
+            {uiI18n.t('account.unlink')}
           </Button>
         )}
       </div>

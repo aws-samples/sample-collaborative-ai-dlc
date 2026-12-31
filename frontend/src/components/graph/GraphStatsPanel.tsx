@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
@@ -22,6 +23,7 @@ export interface GraphStatsPanelProps {
 }
 
 export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
+  const { t } = useTranslation();
   return (
     <div className="absolute top-3 left-3 z-10 w-56">
       <Card className="bg-background/90 backdrop-blur-sm shadow-lg">
@@ -29,13 +31,13 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
           <div className="flex items-center gap-1.5">
             <BarChart3 className="h-3 w-3 text-muted-foreground" />
             <span className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Graph statistics
+              {t('graphStatsPanel.graphStatistics')}
             </span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close statistics"
+            aria-label={t('graphStatsPanel.closeStatistics')}
             className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-foreground"
           >
             <X className="h-3 w-3" />
@@ -43,19 +45,22 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
         </div>
         <CardContent className="p-3 space-y-2.5">
           <div className="grid grid-cols-2 gap-2">
-            <StatItem label="Records" value={String(graphStats.nodeCount)} />
-            <StatItem label="Links" value={String(graphStats.edgeCount)} />
-            <StatItem label="Types" value={String(graphStats.typeCount)} />
-            <StatItem label="Density" value={graphStats.density} />
-            <StatItem label="Max links" value={String(graphStats.maxDegree)} />
-            <StatItem label="Avg links" value={graphStats.avgDegree} />
+            <StatItem label={t('graphStatsPanel.records')} value={String(graphStats.nodeCount)} />
+            <StatItem
+              label={t('graphStatsPanel.linksLabel')}
+              value={String(graphStats.edgeCount)}
+            />
+            <StatItem label={t('graphStatsPanel.types')} value={String(graphStats.typeCount)} />
+            <StatItem label={t('graphStatsPanel.density')} value={graphStats.density} />
+            <StatItem label={t('graphStatsPanel.maxLinks')} value={String(graphStats.maxDegree)} />
+            <StatItem label={t('graphStatsPanel.avgLinks')} value={graphStats.avgDegree} />
           </div>
           {graphStats.hubNode && (
             <>
               <Separator />
               <div>
                 <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Most connected
+                  {t('graphStatsPanel.mostConnected')}
                 </span>
                 <div className="flex items-center gap-1.5 mt-1">
                   <span
@@ -66,7 +71,7 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
                   />
                   <span className="truncate text-xs font-medium">{graphStats.hubNode.label}</span>
                   <Badge variant="secondary" size="sm" className="ml-auto shrink-0">
-                    {graphStats.hubDegree} links
+                    {graphStats.hubDegree} {t('graphStatsPanel.links')}
                   </Badge>
                 </div>
               </div>
@@ -75,7 +80,7 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
           <Separator />
           <div>
             <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-              Link types
+              {t('graphStatsPanel.linkTypes')}
             </span>
             <div className="mt-1 space-y-0.5">
               {Object.entries(graphStats.edgeLabelCounts)

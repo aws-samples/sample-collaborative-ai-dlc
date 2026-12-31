@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -33,18 +35,18 @@ export const severityClass = (severity: string) => {
 
 export const statusLabel = (status: string) => {
   const labels: Record<string, string> = {
-    DRAFT: 'Ready to build',
-    QUEUED: 'In progress',
-    BUILDING: 'In progress',
-    SCANNING: 'In progress',
-    SECURITY_REVIEW: 'Action required',
-    VERIFYING: 'In progress',
-    READY: 'Ready to publish',
-    PUBLISHED: 'Published',
-    FAILED: 'Needs attention',
-    SUPERSEDED: 'Previous revision',
-    RETIRED: 'Retired',
-    UPDATE_AVAILABLE: 'Update available',
+    DRAFT: uiI18n.t('ui.readyToBuild'),
+    QUEUED: uiI18n.t('environmentRegistry.inProgress'),
+    BUILDING: uiI18n.t('environmentRegistry.inProgress'),
+    SCANNING: uiI18n.t('environmentRegistry.inProgress'),
+    SECURITY_REVIEW: uiI18n.t('ui.actionRequired'),
+    VERIFYING: uiI18n.t('environmentRegistry.inProgress'),
+    READY: uiI18n.t('toolsRegistry.readyToPublish'),
+    PUBLISHED: uiI18n.t('environmentRegistry.published'),
+    FAILED: uiI18n.t('status.attention'),
+    SUPERSEDED: uiI18n.t('environmentRevisionWorkspace.previousRevision'),
+    RETIRED: uiI18n.t('environmentRegistry.retired'),
+    UPDATE_AVAILABLE: uiI18n.t('ui.updateAvailable'),
   };
   return labels[status] ?? status.replaceAll('_', ' ');
 };
@@ -101,7 +103,7 @@ export function Section({
 }
 
 export function ProcessOverview({
-  title = 'How this works',
+  title = uiI18n.t('ui.howThisWorks'),
   steps,
   activeIndex = 0,
 }: {
@@ -109,6 +111,7 @@ export function ProcessOverview({
   steps: { label: string; description: string }[];
   activeIndex?: number;
 }) {
+  const { t } = useTranslation();
   const activeStep = steps[activeIndex] ?? steps[0];
   return (
     <section aria-label={title} className="rounded-lg border bg-muted/10 px-3 py-2.5">
@@ -146,7 +149,9 @@ export function ProcessOverview({
       </div>
       {activeStep && (
         <p className="mt-2 border-t pt-2 text-[10px] leading-relaxed text-muted-foreground">
-          <span className="font-medium text-foreground">Current: {activeStep.label}.</span>{' '}
+          <span className="font-medium text-foreground">
+            {t('ui.current')} {activeStep.label}.
+          </span>{' '}
           {activeStep.description}
         </p>
       )}

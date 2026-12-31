@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useMemo } from 'react';
 import { type GitProvider, type GitFile, type GitFileContent } from '../services/gitProvider';
 import { sourceControlService } from '../services/sourceControl';
@@ -54,6 +55,7 @@ export function GitFileBrowser({
   repoId,
   branch = 'main',
 }: GitFileBrowserProps) {
+  const { t } = useTranslation();
   const [files, setFiles] = useState<GitFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<GitFileContent | null>(null);
   const [loading, setLoading] = useState(true);
@@ -76,7 +78,7 @@ export function GitFileBrowser({
       const data = await sourceControlService.getTree(projectId, provider, repoId, branch);
       setFiles(data.tree);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load files');
+      setError(err instanceof Error ? err.message : t('gitFileBrowser.failedToLoadFiles'));
     } finally {
       setLoading(false);
     }
@@ -94,7 +96,7 @@ export function GitFileBrowser({
       );
       setSelectedFile(content);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load file content');
+      setError(err instanceof Error ? err.message : t('gitFileBrowser.failedToLoadFileContent'));
     } finally {
       setLoadingContent(false);
     }
@@ -150,7 +152,9 @@ export function GitFileBrowser({
 
   if (loading) {
     return (
-      <div className="text-center py-8 text-muted-foreground">Loading repository files...</div>
+      <div className="text-center py-8 text-muted-foreground">
+        {t('gitFileBrowser.loadingRepositoryFiles')}
+      </div>
     );
   }
 
@@ -165,7 +169,7 @@ export function GitFileBrowser({
         <div className="p-3 border-b border-border bg-muted">
           <input
             type="text"
-            placeholder="Filter files..."
+            placeholder={t('gitFileBrowser.filterFiles')}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             className="w-full px-3 py-1.5 text-sm border border-border rounded bg-background text-foreground focus:ring-2 focus:ring-primary"
@@ -173,7 +177,9 @@ export function GitFileBrowser({
         </div>
         <div className="flex-1 overflow-y-auto">
           {treeData.length === 0 ? (
-            <p className="text-center py-4 text-muted-foreground text-sm">No files found</p>
+            <p className="text-center py-4 text-muted-foreground text-sm">
+              {t('gitFileBrowser.noFilesFound')}
+            </p>
           ) : (
             <TreeView
               data={treeData}
@@ -191,7 +197,7 @@ export function GitFileBrowser({
       <div className="col-span-2 border border-border rounded-lg overflow-hidden flex flex-col">
         {loadingContent ? (
           <div className="flex-1 flex items-center justify-center text-muted-foreground">
-            Loading file content...
+            {t('gitFileBrowser.loadingFileContent')}
           </div>
         ) : selectedFile ? (
           <>
@@ -217,7 +223,7 @@ export function GitFileBrowser({
           </>
         ) : (
           <div className="flex-1 flex items-center justify-center text-muted-foreground">
-            Select a file to view its contents
+            {t('gitFileBrowser.selectAFileToViewItsContents')}
           </div>
         )}
       </div>

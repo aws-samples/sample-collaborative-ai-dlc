@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Unlink } from 'lucide-react';
@@ -11,6 +12,7 @@ import { querySessionOpen } from '@/lib/queryClient';
 import { slackAccountService } from '@/services/notificationSettings';
 
 export function SlackAccountCard() {
+  const { t } = useTranslation();
   const query = useQuery({
     ...personalSlackAccountQuery(),
     enabled: querySessionOpen,
@@ -33,7 +35,7 @@ export function SlackAccountCard() {
     try {
       await action();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update your Slack account.');
+      setError(err instanceof Error ? err.message : t('account.slackUpdate'));
     } finally {
       setBusy(false);
     }
@@ -47,18 +49,24 @@ export function SlackAccountCard() {
         data && (
           <ConfigStatusBadge
             status={connected ? 'configured' : 'none'}
-            label={connected ? 'Linked' : data.available ? 'Not linked' : 'Not available'}
+            label={
+              connected
+                ? t('account.linked')
+                : data.available
+                  ? t('account.unlinked')
+                  : t('account.unavailable')
+            }
           />
         )
       }
-      description="Link your Slack account to choose Slack for personal notifications."
+      description={t('account.slackHint')}
     >
       {query.isPending ? (
-        <Skeleton className="h-16 w-full" label="Loading Slack account" />
+        <Skeleton className="h-16 w-full" label={t('account.slackLoading')} />
       ) : !data ? (
         <div className="flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-destructive">
-            Couldn&apos;t load your Slack account.
+            {t('account.slackLoadError')}
           </p>
           <Button
             variant="outline"
@@ -66,7 +74,7 @@ export function SlackAccountCard() {
             onClick={() => void query.refetch()}
             loading={query.isFetching}
           >
-            Try again
+            {t('notifications.tryAgain')}
           </Button>
         </div>
       ) : (
@@ -80,12 +88,10 @@ export function SlackAccountCard() {
             </p>
           )}
           {!data.available ? (
-            <p className="text-sm text-muted-foreground">
-              Slack is not connected on this platform.
-            </p>
+            <p className="text-sm text-muted-foreground">{t('account.slackDisabled')}</p>
           ) : !connected ? (
             <p className="text-sm text-muted-foreground">
-              Sign in to {data.workspace?.name} to verify your Slack account.
+              {t('account.verify', { workspace: data.workspace?.name ?? '' })}
             </p>
           ) : null}
           {error && (
@@ -95,9 +101,9 @@ export function SlackAccountCard() {
           )}
           {query.isError && (
             <p role="alert" className="text-sm text-destructive">
-              Couldn&apos;t refresh your Slack account.{' '}
+              {t('account.slackRefresh')}{' '}
               <button className="underline" onClick={() => void query.refetch()}>
-                Try again
+                {t('notifications.tryAgain')}
               </button>
             </p>
           )}
@@ -114,7 +120,7 @@ export function SlackAccountCard() {
                 }
               >
                 <SlackIcon size={16} />
-                Sign in with Slack
+                {t('account.slackLogin')}
               </Button>
             )}
             {data.account && !unlinked && (
@@ -130,7 +136,7 @@ export function SlackAccountCard() {
                 }
               >
                 <Unlink className="h-4 w-4" />
-                Unlink
+                {t('account.unlink')}
               </Button>
             )}
           </div>

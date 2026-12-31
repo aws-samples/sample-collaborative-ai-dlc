@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import * as Y from 'yjs';
 import { simpleDiffStringWithCursor } from 'lib0/diff';
@@ -564,7 +565,7 @@ export function useCollaborativeIntentDraft(
       flush: flushDocument,
       readData: () => {
         const data = getSaveData();
-        if (!data) throw new Error('Draft is not ready to save');
+        if (!data) throw new Error(uiI18n.t('useCollaborativeIntentDraft.draftIsNotReadyToSave'));
         return data;
       },
       write: async (data, version) => {

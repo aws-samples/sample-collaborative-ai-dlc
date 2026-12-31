@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useState } from 'react';
 import { useSprint } from '@/contexts/SprintContext';
 import { useAgentStatus } from '@/hooks/useAgentStatus';
@@ -43,6 +44,7 @@ import { DiscussButton } from '@/components/discussion';
 // files, PR banner) but no write affordances (no kick-offs, PR creation, task
 // resets, settings, or answers).
 export default function ConstructionPage() {
+  const { t: translate } = useTranslation();
   const { sprint, tasks, codeFiles, questions, projectId, sprintId, reload } = useSprint();
 
   const { project } = useProjectCache(projectId ?? null);
@@ -112,9 +114,11 @@ export default function ConstructionPage() {
         <div className="space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h1 className="text-xl font-bold">{sprint?.name || 'Loading...'}</h1>
+              <h1 className="text-xl font-bold">
+                {sprint?.name || translate('timelinePanel.loading')}
+              </h1>
               <p className="text-sm text-muted-foreground">
-                Construction Phase -- Build and implement
+                {translate('constructionPage.constructionPhaseBuildAndImplement')}
                 {storedBranch && (
                   <span className="ml-2 inline-flex items-center gap-1 text-xs bg-muted px-1.5 py-0.5 rounded font-mono">
                     <GitBranch className="h-3 w-3" />
@@ -129,8 +133,7 @@ export default function ConstructionPage() {
           </div>
 
           <div className="rounded-lg border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-            This v1 space is read-only — agents can no longer be started and content can no longer
-            be edited.
+            {translate('agentPage.thisV1SpaceIsReadOnlyAgents')}
           </div>
 
           {/* Pending questions (static — answers can no longer be submitted) */}
@@ -144,9 +147,11 @@ export default function ConstructionPage() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <MessageCircleQuestion className="h-4 w-4 text-agent-waiting" />
-                    <CardTitle className="text-sm">Agent Question</CardTitle>
+                    <CardTitle className="text-sm">
+                      {translate('agentPage.agentQuestion')}
+                    </CardTitle>
                     <Badge variant="outline" className="text-[10px]">
-                      Unanswered
+                      {translate('agentPage.unanswered')}
                     </Badge>
                   </div>
                   <DiscussButton
@@ -158,8 +163,8 @@ export default function ConstructionPage() {
               </CardHeader>
               <CardContent className="space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Asked by the {pq.agent} agent. The run has ended and answers can no longer be
-                  submitted.
+                  {translate('agentPage.askedByThe')} {pq.agent}{' '}
+                  {translate('agentPage.agentTheRunHasEndedAndAnswers')}
                 </p>
                 {pq.questions.map((sq, i) => (
                   <div key={i} className="border-l-2 border-primary/30 pl-3">
@@ -193,14 +198,17 @@ export default function ConstructionPage() {
                 <div className="flex items-center gap-3">
                   <GitBranch className="h-5 w-5 text-agent-success" />
                   <div className="flex-1">
-                    <p className="text-sm font-medium">{prTerm.changeRequest} Created</p>
+                    <p className="text-sm font-medium">
+                      {prTerm.changeRequest} {translate('space.created')}
+                    </p>
                     <a
                       href={sprint.prUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-xs text-agent-success hover:underline"
                     >
-                      {prTerm.changeRequestShort} #{sprint.prNumber} -- View on {prTerm.label}
+                      {prTerm.changeRequestShort} #{sprint.prNumber}{' '}
+                      {translate('constructionPage.viewOn')} {prTerm.label}
                     </a>
                   </div>
                   <Button
@@ -209,7 +217,8 @@ export default function ConstructionPage() {
                     className="gap-1.5"
                     onClick={() => window.open(sprint.prUrl!, '_blank')}
                   >
-                    <ExternalLink className="h-3 w-3" /> View {prTerm.changeRequestShort}
+                    <ExternalLink className="h-3 w-3" /> {translate('intentOutcomeCallout.view')}{' '}
+                    {prTerm.changeRequestShort}
                   </Button>
                 </div>
                 {sprint.prNumber && (
@@ -232,7 +241,7 @@ export default function ConstructionPage() {
               className="gap-1.5 ml-auto"
               onClick={() => setShowFileBrowser(true)}
             >
-              <Eye className="h-3.5 w-3.5" /> View Repo Files
+              <Eye className="h-3.5 w-3.5" /> {translate('constructionPage.viewRepoFiles')}
             </Button>
           </div>
 
@@ -240,7 +249,7 @@ export default function ConstructionPage() {
           <div className="space-y-4">
             <div className="flex items-center gap-2">
               <ListChecks className="h-4 w-4" />
-              <h2 className="text-sm font-semibold">Tasks</h2>
+              <h2 className="text-sm font-semibold">{translate('constructionPage.tasks')}</h2>
               <Badge variant="secondary" className="text-[10px]">
                 {tasks.length}
               </Badge>
@@ -249,7 +258,7 @@ export default function ConstructionPage() {
                   className="text-[10px] bg-agent-success/15 text-agent-success border-agent-success/30"
                   variant="outline"
                 >
-                  All done
+                  {translate('constructionPage.allDone')}
                 </Badge>
               )}
             </div>
@@ -259,10 +268,19 @@ export default function ConstructionPage() {
               {(['todo', 'in_progress', 'done'] as const).map((status) => {
                 const statusTasks = tasksByStatus[status] || [];
                 const labels: Record<string, { label: string; color: string }> = {
-                  todo: { label: 'To Do', color: 'text-muted-foreground' },
-                  in_progress: { label: 'In Progress', color: 'text-phase-inception' },
-                  done: { label: 'Done', color: 'text-agent-success' },
-                  failed: { label: 'Failed', color: 'text-agent-error' },
+                  todo: {
+                    label: translate('constructionPage.toDo'),
+                    color: 'text-muted-foreground',
+                  },
+                  in_progress: {
+                    label: translate('constructionPage.inProgress'),
+                    color: 'text-phase-inception',
+                  },
+                  done: {
+                    label: translate('artifactContentEditor.done'),
+                    color: 'text-agent-success',
+                  },
+                  failed: { label: translate('work.failed'), color: 'text-agent-error' },
                 };
                 const cfg = labels[status];
 
@@ -331,7 +349,8 @@ export default function ConstructionPage() {
                                           stream.toolCalls.filter((t) => t.status === 'completed')
                                             .length
                                         }
-                                        /{stream.toolCalls.length} tools
+                                        /{stream.toolCalls.length}{' '}
+                                        {translate('activityPanel.tools')}
                                       </span>
                                     </div>
                                   )}
@@ -355,7 +374,9 @@ export default function ConstructionPage() {
                         );
                       })}
                       {statusTasks.length === 0 && (
-                        <p className="text-[11px] text-muted-foreground py-2">No tasks</p>
+                        <p className="text-[11px] text-muted-foreground py-2">
+                          {translate('constructionPage.noTasks')}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -367,7 +388,9 @@ export default function ConstructionPage() {
             {tasksByStatus.failed.length > 0 && (
               <div>
                 <span className="text-xs font-medium text-agent-error">
-                  Failed ({tasksByStatus.failed.length})
+                  {translate('constructionPage.failed')}
+                  {tasksByStatus.failed.length}
+                  {translate('common.closeParen')}
                 </span>
                 <div className="space-y-2 mt-2">
                   {tasksByStatus.failed.map((task) => (
@@ -380,7 +403,7 @@ export default function ConstructionPage() {
                       fields={[
                         {
                           key: 'description',
-                          label: 'Description',
+                          label: translate('common.description'),
                           value: task.description,
                           multiline: true,
                         },
@@ -400,7 +423,9 @@ export default function ConstructionPage() {
                 <AccordionTrigger className="py-3 hover:no-underline">
                   <div className="flex items-center gap-2">
                     <Code2 className="h-4 w-4 text-red-500" />
-                    <span className="text-sm font-medium">Code Files</span>
+                    <span className="text-sm font-medium">
+                      {translate('constructionPage.codeFiles')}
+                    </span>
                     <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
                       {codeFiles.length}
                     </Badge>
@@ -462,9 +487,11 @@ export default function ConstructionPage() {
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-8">
           <Card className="w-full max-w-5xl max-h-[80vh] overflow-hidden">
             <CardHeader className="py-2 px-4 flex flex-row items-center justify-between">
-              <CardTitle className="text-sm">Repository Files</CardTitle>
+              <CardTitle className="text-sm">
+                {translate('constructionPage.repositoryFiles')}
+              </CardTitle>
               <Button variant="ghost" size="sm" onClick={() => setShowFileBrowser(false)}>
-                Close
+                {translate('common.close')}
               </Button>
             </CardHeader>
             <CardContent className="p-0">

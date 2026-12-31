@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -18,7 +20,7 @@ import {
   nativeResumeAvailable,
   reshapeDisabledReason,
   resumeOrExplain,
-  VIEW_ONLY_REASON,
+  viewOnlyReason,
   type ResumeNotice,
 } from '@/lib/intentActions';
 import {
@@ -75,21 +77,33 @@ const CREDENTIAL_FAILURE_CODES = new Set([
 // count: the card below numbers its questions ("Q1 / 2").
 const GATE_REVIEW_INTRO: Record<string, { noun: (count: number) => string; needs: string }> = {
   question: {
-    noun: (count) => (count === 1 ? 'question' : 'questions'),
-    needs: 'The agent needs an answer before this stage can continue.',
+    noun: (count) => uiI18n.t('quantities.questionLabel', { count }),
+    get needs() {
+      return uiI18n.t('intentView.theAgentNeedsAnAnswerBeforeThis');
+    },
   },
-  approval: { noun: () => 'approval', needs: 'This stage needs your approval to continue.' },
+  approval: {
+    noun: () => uiI18n.t('intentView.approvalNoun'),
+    get needs() {
+      return uiI18n.t('intentView.thisStageNeedsYourApprovalToContinue');
+    },
+  },
   'review-verdict': {
-    noun: () => 'reviewer verdict',
-    needs: 'A reviewer verdict is needed before this stage can continue.',
+    noun: () => uiI18n.t('intentView.reviewerVerdict'),
+    get needs() {
+      return uiI18n.t('intentView.aReviewerVerdictIsNeededBeforeThis');
+    },
   },
 };
 
 // A gate of a native intent has no stage, and it is always a question: the
 // title is the noun alone and the reason speaks of the run.
 const NATIVE_GATE_REVIEW_INTRO = {
-  title: (count: number) => (count === 1 ? 'Question' : 'Questions'),
-  needs: 'The agent needs an answer before the run can continue.',
+  title: (count: number) =>
+    count === 1 ? uiI18n.t('discussionPanel.question') : uiI18n.t('intentActivityPanel.questions'),
+  get needs() {
+    return uiI18n.t('intentView.theAgentNeedsAnAnswerBeforeThe');
+  },
 };
 
 function GateReviewIntro({
@@ -101,6 +115,7 @@ function GateReviewIntro({
   native: boolean;
   stageName: string;
 }) {
+  useTranslation();
   const intro = GATE_REVIEW_INTRO[gate.kind] ?? GATE_REVIEW_INTRO.question;
   const count = gateQuestionCount(gate);
   return (
@@ -112,7 +127,7 @@ function GateReviewIntro({
         ) : (
           <>
             {stageName}
-            {gate.unitSlug ? ` · ${gate.unitSlug}` : ''} — {intro.noun(count)}
+            {gate.unitSlug ? ` · ${gate.unitSlug}` : ''} &mdash; {intro.noun(count)}
           </>
         )}
       </h2>
@@ -134,16 +149,28 @@ function showsAgentProgress(intent: IntentDetail['intent'], hasStageRows: boolea
 
 const COMPLETION_NOTICE = {
   incomplete: {
-    title: 'Incomplete work',
-    body: 'The recorded success has unfinished current-plan work. Review the remaining units before publishing.',
+    get title() {
+      return uiI18n.t('intentView.incompleteWork');
+    },
+    get body() {
+      return uiI18n.t('intentView.theRecordedSuccessHasUnfinishedCurrentPlan');
+    },
   },
   unknown: {
-    title: 'Completion unverified',
-    body: 'Completion could not be verified. Review the recorded work and available evidence before publishing.',
+    get title() {
+      return uiI18n.t('intentView.completionUnverified');
+    },
+    get body() {
+      return uiI18n.t('intentView.completionCouldNotBeVerifiedReviewThe');
+    },
   },
   partial: {
-    title: 'Partial delivery',
-    body: 'Partial delivery was explicitly accepted. Integrated work and the recorded omissions are preserved.',
+    get title() {
+      return uiI18n.t('intentView.partialDelivery');
+    },
+    get body() {
+      return uiI18n.t('intentView.partialDeliveryWasExplicitlyAcceptedIntegratedWork');
+    },
   },
 } as const;
 
@@ -187,6 +214,7 @@ const errorMessage = (value: string) => {
 };
 
 export default function IntentView() {
+  const { t } = useTranslation();
   const {
     projectId,
     intentId,
@@ -274,7 +302,10 @@ export default function IntentView() {
     detail?.intent.status === 'FAILED'
       ? (stageRows.find((stage) => stage.planned && stage.state === 'FAILED') ?? null)
       : null;
-  const recover = async (action: () => Promise<void>, fallback = 'Failed to recover intent') => {
+  const recover = async (
+    action: () => Promise<void>,
+    fallback = t('intentView.failedToRecoverIntent'),
+  ) => {
     if (!projectId || !intentId) return;
     setStarting(true);
     setActionError(null);
@@ -310,7 +341,7 @@ export default function IntentView() {
       }
     } catch (err) {
       setDismissedError(null);
-      setActionError(err instanceof Error ? err.message : 'Failed to resume intent');
+      setActionError(err instanceof Error ? err.message : t('intentView.failedToResumeIntent'));
     } finally {
       setResuming(false);
     }
@@ -324,7 +355,9 @@ export default function IntentView() {
       await cancelIntent();
     } catch (err) {
       setDismissedError(null);
-      setActionError(err instanceof Error ? err.message : 'Failed to cancel intent');
+      setActionError(
+        err instanceof Error ? err.message : t('intentObservabilityPage.failedToCancelIntent'),
+      );
       throw err;
     }
   };
@@ -339,7 +372,7 @@ export default function IntentView() {
       navigate(`/space/${projectId}`);
     } catch (err) {
       setDismissedError(null);
-      setActionError(err instanceof Error ? err.message : 'Failed to delete intent');
+      setActionError(err instanceof Error ? err.message : t('intent.deleteError'));
       throw err;
     }
   };
@@ -353,7 +386,7 @@ export default function IntentView() {
       await reload();
     } catch (err) {
       setDismissedError(null);
-      setActionError(err instanceof Error ? err.message : 'Failed to repair intent');
+      setActionError(err instanceof Error ? err.message : t('intentView.failedToRepairIntent'));
     } finally {
       setRepairing(false);
     }
@@ -368,9 +401,12 @@ export default function IntentView() {
         {cached ? (
           <IntentPageHeader intent={cached} />
         ) : (
-          <Skeleton label="Loading intent" className="h-9 w-72 rounded-md" />
+          <Skeleton label={t('sidebar.loading')} className="h-9 w-72 rounded-md" />
         )}
-        <Skeleton label={cached ? 'Loading intent' : 'Loading work'} className="h-28 rounded-lg" />
+        <Skeleton
+          label={cached ? t('sidebar.loading') : t('intentView.loadingWork')}
+          className="h-28 rounded-lg"
+        />
         <Skeleton className="h-16 rounded-lg" />
         <Skeleton className="h-64 rounded-lg" />
       </div>
@@ -383,13 +419,13 @@ export default function IntentView() {
     return (
       <ErrorState
         className="mx-auto mt-8 w-full max-w-lg"
-        title="Couldn't load this intent"
-        description="The intent could not be retrieved. Check your connection and try again."
+        title={t('intentObservabilityPage.couldnTLoadThisIntent')}
+        description={t('intentObservabilityPage.theIntentCouldNotBeRetrievedCheck')}
         headingLevel={1}
         onRetry={() => void reload()}
         secondaryAction={
           <Button variant="outline" size="sm" onClick={() => navigate(`/space/${projectId}`)}>
-            Back to space
+            {t('intentNotFoundState.backToSpace')}
           </Button>
         }
       />
@@ -433,7 +469,7 @@ export default function IntentView() {
     (activeStages.length
       ? activeStages.every((r) => mayControlStage(r.stageId))
       : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
-  const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
+  const reshapeBlockedReason = readOnly ? viewOnlyReason() : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
   const mayRecover =
     intent.failure?.code !== 'section_aborted' ||
@@ -483,7 +519,10 @@ export default function IntentView() {
         ? {
             pending: starting,
             disabled: readOnly || starting || !mayRecover,
-            onClick: () => void handleStartAgain(native ? 'Failed to resume the run' : undefined),
+            onClick: () =>
+              void handleStartAgain(
+                native ? t('intentObservabilityPage.failedToResumeTheRun') : undefined,
+              ),
           }
         : undefined,
   };
@@ -510,10 +549,10 @@ export default function IntentView() {
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
               >
-                Waiting for review
+                {t('intent.waitingForReview')}
               </Button>
             )}
-            <DiscussButton entityType="intent" entityTitle={intent.title || 'Intent'} />
+            <DiscussButton entityType="intent" entityTitle={intent.title || t('intent.singular')} />
             <IntentActionsMenu
               intent={intent}
               onConfiguration={() => setConfigurationOpen(true)}
@@ -562,8 +601,8 @@ export default function IntentView() {
           // A native intent is resumed where a platform intent is restarted.
           title={
             native
-              ? 'Fix the agent credential before resuming'
-              : 'Fix the agent credential before restarting'
+              ? t('intentView.fixTheAgentCredentialBeforeResuming')
+              : t('intentView.fixTheAgentCredentialBeforeRestarting')
           }
           action={
             <Button
@@ -572,14 +611,14 @@ export default function IntentView() {
               variant="outline"
               onClick={() => navigate(credentialSettingsPath)}
             >
-              Credential settings
+              {t('intentView.credentialSettings')}
             </Button>
           }
         >
           <AlertDescription>
             {intent.credentialSource === 'user'
-              ? 'This run used your personal credential.'
-              : 'This run used the credential configured for this space.'}
+              ? t('intentView.thisRunUsedYourPersonalCredential')
+              : t('intentView.thisRunUsedTheCredentialConfiguredFor')}
           </AlertDescription>
         </Alert>
       )}
@@ -602,7 +641,7 @@ export default function IntentView() {
             variant="ghost"
             size="icon"
             className="h-7 w-7 shrink-0 text-destructive hover:text-destructive"
-            aria-label="Dismiss error"
+            aria-label={t('common.dismissError')}
             onClick={() => setDismissedError(error)}
           >
             <X className="h-4 w-4" />
@@ -617,14 +656,15 @@ export default function IntentView() {
               {terminalCompletion === 'unknown'
                 ? completionExplanation(completion?.reason)
                 : terminalCompletion === 'incomplete'
-                  ? `Unfinished units: ${completion?.unresolved.map((unit) => unit.slug).join(', ') || 'details unavailable'}.`
+                  ? t('intentView.unfinishedUnitsValue', {
+                      value:
+                        completion?.unresolved.map((unit) => unit.slug).join(', ') ||
+                        uiI18n.t('intentView.detailsUnavailable'),
+                    })
                   : completionNotice(terminalCompletion).body}
             </p>
             {terminalCompletion !== 'partial' && (
-              <p>
-                Automatic continuation of finished incomplete intents is not supported. Ordinary
-                rewind reruns the affected work.
-              </p>
+              <p>{t('intentView.automaticContinuationOfFinishedIncompleteIntentsIs')}</p>
             )}
           </AlertDescription>
         </Alert>
@@ -649,27 +689,27 @@ export default function IntentView() {
               <div className="flex items-center gap-1.5 font-medium text-agent-error">
                 <TriangleAlert className="h-4 w-4" />
                 {recoveryWaits.length === 1
-                  ? 'One parallel unit is stuck'
-                  : `${recoveryWaits.length} parallel units are stuck`}
+                  ? t('intentView.oneParallelUnitIsStuck')
+                  : uiI18n.t('intentView.lengthParallelUnitsAreStuck', {
+                      length: recoveryWaits.length,
+                    })}
               </div>
               <p className="mt-1 text-[12px] text-muted-foreground">
                 {recoveryWaits.length === 1
-                  ? 'It stopped without a question you could answer. '
-                  : 'They stopped without a question you could answer. '}
-                Repairing keeps the units that already finished, discards the draft pull requests of
-                the unfinished ones and restarts them.
-                {lanesResuming &&
-                  ' Another unit is restarting after an answer; repair is available once it is running again.'}
+                  ? t('intentView.itStoppedWithoutAQuestionYouCould')
+                  : t('intentView.theyStoppedWithoutAQuestionYouCould')}
+                {t('intentView.repairingKeepsTheUnitsThatAlreadyFinished')}
+                {lanesResuming && uiI18n.t('intentView.unitRestarting')}
               </p>
               <TechnicalDetails
                 className="mt-2"
                 items={[
                   {
-                    label: 'Engine state',
-                    value: `${recoveryWaits.length} lane${recoveryWaits.length === 1 ? ' is' : 's are'} parked without an answerable question. Merged units are safe; active lanes must be replayed from the section boundary.`,
+                    label: t('intentView.engineState'),
+                    value: uiI18n.t('quantities.stuckLanes', { count: recoveryWaits.length }),
                   },
                   {
-                    label: 'Units',
+                    label: t('unitLaneBoard.units'),
                     value: Object.entries(laneWaits)
                       .filter(([, wait]) => wait.kind === 'recovery')
                       .map(([slug]) => slug)
@@ -693,7 +733,7 @@ export default function IntentView() {
                 ) : (
                   <Wrench className="h-3.5 w-3.5" />
                 )}
-                Repair units
+                {t('intentView.repairUnits')}
               </Button>
             )}
           </div>
@@ -705,7 +745,7 @@ export default function IntentView() {
       {resumeRequired && (
         <Alert
           tone="warning"
-          title="Your answer was saved but the run did not continue"
+          title={t('intent.resumeRequired')}
           action={
             <Button
               type="button"
@@ -716,13 +756,11 @@ export default function IntentView() {
               onClick={() => void handleResume()}
             >
               <Play aria-hidden="true" />
-              Resume run
+              {t('intent.resumeRun')}
             </Button>
           }
         >
-          <AlertDescription>
-            Resume re-sends the recorded answer. No decision is asked again.
-          </AlertDescription>
+          <AlertDescription>{t('intentView.resumeReSendsTheRecordedAnswerNo')}</AlertDescription>
         </Alert>
       )}
 
@@ -733,7 +771,7 @@ export default function IntentView() {
           title={resumeNotice.title}
           action={
             <Button type="button" size="sm" variant="ghost" onClick={() => setResumeNotice(null)}>
-              Dismiss
+              {t('common.dismiss')}
             </Button>
           }
         >
@@ -774,7 +812,7 @@ export default function IntentView() {
               size="sm"
               onClick={() => navigate(`/space/${projectId}/intent/${intentId}`)}
             >
-              Back to intent
+              {t('gate.backToIntent')}
             </Button>
           </CardContent>
         </Card>
@@ -793,23 +831,30 @@ export default function IntentView() {
         // the run moved on, and a notification of the gate still leads here.
         <Alert
           tone="warning"
-          title="This review is no longer pending"
+          title={t('intentView.thisReviewIsNoLongerPending')}
           action={
             <Button
               variant="outline"
               size="sm"
               onClick={() => navigate(`/space/${projectId}/intent/${intentId}`)}
             >
-              Back to intent
+              {t('gate.backToIntent')}
             </Button>
           }
         >
           <AlertDescription>
             {reviewGate?.status === 'superseded'
-              ? 'It was retired without an answer when the run was cancelled or rewound. The intent page shows where the work stands now.'
+              ? t('intentView.itWasRetiredWithoutAnAnswerWhen')
               : reviewGate
-                ? `It was answered${reviewGate.answeredByName || reviewGate.answeredBy ? ` by ${reviewGate.answeredByName || reviewGate.answeredBy}` : ''}. The intent page shows where the work stands now.`
-                : 'It may have been retired by a cancel or rewind, or it belongs to another intent run.'}
+                ? uiI18n.t('intentView.itWasAnsweredValueTheIntentPage', {
+                    value:
+                      reviewGate.answeredByName || reviewGate.answeredBy
+                        ? uiI18n.t('discussionPanel.byValue', {
+                            value: reviewGate.answeredByName || reviewGate.answeredBy,
+                          })
+                        : '',
+                  })
+                : t('intentView.itMayHaveBeenRetiredByA')}
           </AlertDescription>
         </Alert>
       ) : (
@@ -855,7 +900,7 @@ export default function IntentView() {
           {noStageRowsYet && isActive && !native && !derived.stalled && (
             <div className="flex items-center gap-2 rounded-md border border-agent-running/30 bg-agent-running/[0.06] px-3 py-2 text-sm text-agent-running">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Setting up workspace (cloning repositories, preparing the run)…
+              {t('intentView.settingUpWorkspaceCloningRepositoriesPreparingThe')}
             </div>
           )}
 
@@ -880,15 +925,13 @@ export default function IntentView() {
       >
         <AlertDialogContent onCloseAutoFocus={returnFocusAfterRepair}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Repair the stuck units?</AlertDialogTitle>
+            <AlertDialogTitle>{t('intentView.repairTheStuckUnits')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Finished units are kept. The unfinished units stop, their draft pull requests and
-              in-progress documents are discarded, and they start again from the beginning of this
-              round.
+              {t('intentView.finishedUnitsAreKeptTheUnfinishedUnits')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={repairing}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={repairing}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={repairing}
               onClick={(event) => {
@@ -896,7 +939,7 @@ export default function IntentView() {
                 void handleRepair();
               }}
             >
-              {repairing ? 'Repairing…' : 'Repair units'}
+              {repairing ? t('intentView.repairing') : t('intentView.repairUnits')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

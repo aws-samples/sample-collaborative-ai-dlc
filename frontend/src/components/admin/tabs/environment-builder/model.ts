@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type {
   CatalogEnvironmentRecipe,
   ComputeCapability,
@@ -43,13 +44,18 @@ export const COMPUTE_TYPE_OPTIONS: {
   {
     value: 'microvms',
     label: 'microVMs',
-    description: 'Serverless AgentCore microVMs. 1 GiB session storage, billed per session.',
+    get description() {
+      return uiI18n.t('model.serverlessAgentCoreMicroVMs1GiBSessionStorage');
+    },
   },
   {
     value: 'instances',
-    label: 'Instances',
-    description:
-      'EC2 managed instances in this account. Persistent EBS workspace per session, sessions up to 14 days.',
+    get label() {
+      return uiI18n.t('model.instances');
+    },
+    get description() {
+      return uiI18n.t('model.ec2ManagedInstancesInThisAccountPersistent');
+    },
   },
 ];
 
@@ -65,10 +71,18 @@ export const computeLabel = (compute: ComputeSelection) =>
   `${computeTypeLabel(compute.type)} · ${compute.architecture}`;
 
 const REASON_TEXT: Record<string, string> = {
-  MICROVMS_ARCHITECTURE_UNSUPPORTED: 'not offered on microVMs yet',
-  INSTANCES_COMPUTE_NOT_CONFIGURED: 'Instances is not enabled on this deployment',
-  AMD64_CORE_IMAGE_MISSING: 'no x86_64 core image published',
-  NO_INSTANCE_TYPES: 'no instance types allowed for this architecture',
+  get MICROVMS_ARCHITECTURE_UNSUPPORTED() {
+    return uiI18n.t('model.notOfferedOnMicroVMsYet');
+  },
+  get INSTANCES_COMPUTE_NOT_CONFIGURED() {
+    return uiI18n.t('model.instancesIsNotEnabledOnThisDeployment');
+  },
+  get AMD64_CORE_IMAGE_MISSING() {
+    return uiI18n.t('model.noX8664CoreImagePublished');
+  },
+  get NO_INSTANCE_TYPES() {
+    return uiI18n.t('model.noInstanceTypesAllowedForThisArchitecture');
+  },
 };
 
 export const capabilityReason = (reason?: string) =>
@@ -239,29 +253,29 @@ export const validateEnvironmentForm = (
   projectedSize: number | null,
 ): string[] => {
   const issues: string[] = [];
-  if (!form.name.trim()) issues.push('Give the environment a name.');
+  if (!form.name.trim()) issues.push(uiI18n.t('model.giveTheEnvironmentAName'));
   const requestedId = form.environmentId.trim() || form.name.trim();
   const normalizedId = requestedId ? environmentIdPreview(requestedId) : '';
   if (form.environmentId.trim() && !/[a-z0-9]/i.test(form.environmentId)) {
-    issues.push('The environment ID must contain at least one letter or digit.');
+    issues.push(uiI18n.t('model.theEnvironmentIDMustContainAtLeast'));
   } else if (requestedId && !ENVIRONMENT_ID_PATTERN.test(normalizedId)) {
-    issues.push('The environment ID must start with a letter and contain 2–63 characters.');
+    issues.push(uiI18n.t('model.theEnvironmentIDMustStartWithA'));
   }
   if (normalizedId === 'rebuild') {
-    issues.push('The environment ID "rebuild" is reserved by the platform.');
+    issues.push(uiI18n.t('model.theEnvironmentIDRebuildIsReservedBy'));
   }
-  if (!form.baseEnvironmentId) issues.push('Choose a published base environment.');
+  if (!form.baseEnvironmentId) issues.push(uiI18n.t('model.chooseAPublishedBaseEnvironment'));
   if (projectedSize !== null && projectedSize > RUNTIME_IMAGE_LIMIT_BYTES) {
-    issues.push('The projected image is larger than the 2048 MiB runtime limit.');
+    issues.push(uiI18n.t('model.theProjectedImageIsLargerThanThe'));
   }
 
   for (const [index, entry] of form.aptPackages.entries()) {
     if (!entry.name.trim() && !entry.value.trim()) continue;
     if (!PACKAGE_PATTERN.test(entry.name.trim())) {
-      issues.push(`Package ${index + 1} needs a valid Debian package name.`);
+      issues.push(uiI18n.t('model.packageValueNeedsAValidDebianPackage', { value: index + 1 }));
     }
     if (!VERSION_PATTERN.test(entry.value.trim())) {
-      issues.push(`Package ${index + 1} needs an exact version.`);
+      issues.push(uiI18n.t('model.packageValueNeedsAnExactVersion', { value: index + 1 }));
     }
   }
 
@@ -270,18 +284,18 @@ export const validateEnvironmentForm = (
     if (!entry.name.trim() && !entry.value) continue;
     const name = entry.name.trim();
     if (!VARIABLE_PATTERN.test(name)) {
-      issues.push(`Variable ${index + 1} needs an uppercase name such as JAVA_HOME.`);
+      issues.push(uiI18n.t('model.variableValueNeedsAnUppercaseNameSuch', { value: index + 1 }));
     } else if (variableNames.has(name)) {
-      issues.push(`Variable ${name} is listed more than once.`);
+      issues.push(uiI18n.t('model.variableNameIsListedMoreThanOnce', { name }));
     }
     variableNames.add(name);
   }
 
   if (form.buildCommands.filter((command) => command.trim()).length > 20) {
-    issues.push('At most 20 build commands are allowed.');
+    issues.push(uiI18n.t('model.atMost20BuildCommandsAreAllowed'));
   }
   if (form.buildCommands.some((command) => /[\r\n]/.test(command))) {
-    issues.push('Build commands must contain one command per row.');
+    issues.push(uiI18n.t('model.buildCommandsMustContainOneCommandPer'));
   }
 
   return issues;

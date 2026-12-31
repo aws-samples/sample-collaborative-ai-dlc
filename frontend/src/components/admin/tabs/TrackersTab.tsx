@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // "Trackers" tab — issue-tracker configuration. Jira Cloud is the only
 // tracker with its own OAuth app; GitHub Issues and GitLab Issues reuse the
 // source-control OAuth apps, so they appear here as read-only status rows
@@ -25,6 +26,7 @@ interface Props {
 const GIT_BACKED_TRACKERS = new Set(['github-issues', 'gitlab-issues', 'azure-boards']);
 
 export function TrackersTab({ providers, providersLoading, onProvidersChanged }: Props) {
+  const { t } = useTranslation();
   // Skeleton only on the very first load — post-save refreshes keep the cards
   // mounted so their "Saved" feedback survives.
   if (providersLoading && providers.length === 0) {
@@ -47,7 +49,7 @@ export function TrackersTab({ providers, providersLoading, onProvidersChanged }:
           icon={<JiraIcon />}
           title={jira.label}
           badge={<ConfigStatusBadge ok={jira.configured} notOkTone="warning" />}
-          description="Users connect their Atlassian accounts from Space Settings → Trackers."
+          description={t('trackersTab.usersConnectTheirAtlassianAccountsFromSpace')}
         >
           <OAuthAppConfigForm
             providerId="jira-cloud"
@@ -60,8 +62,8 @@ export function TrackersTab({ providers, providersLoading, onProvidersChanged }:
       {gitBacked.length > 0 && (
         <SettingsCard
           icon={<Link2 />}
-          title="Source-control trackers"
-          description="These authenticate through each space's source-control binding — GitHub App or delegated OAuth. One binding covers repos and issues."
+          title={t('trackersTab.sourceControlTrackers')}
+          description={t('trackersTab.theseAuthenticateThroughEachSpaceSSource')}
         >
           <div className="divide-y rounded-lg border">
             {gitBacked.map((p) => {
@@ -80,7 +82,7 @@ export function TrackersTab({ providers, providersLoading, onProvidersChanged }:
                     to="/admin?tab=source-control"
                     className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
                   >
-                    Configure in Source Control <ArrowRight className="h-3 w-3" />
+                    {t('trackersTab.configureInSourceControl')} <ArrowRight className="h-3 w-3" />
                   </Link>
                 </div>
               );

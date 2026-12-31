@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Stage Skipping card — the platform-wide toggle for MID-RUN stage skipping:
 // the "skip to stage X" option on validation gates and the recompose delta a
 // gate answer may carry. Disabled by default — skipping bypasses parts of the
@@ -22,6 +23,7 @@ import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveSta
 type Mode = 'enabled' | 'disabled';
 
 export function StageSkippingCard() {
+  const { t } = useTranslation();
   const [savedMode, setSavedMode] = useState<Mode>('disabled');
   const [mode, setMode] = useState<Mode>('disabled');
   const [loading, setLoading] = useState(true);
@@ -59,8 +61,8 @@ export function StageSkippingCard() {
   return (
     <SettingsCard
       icon={<SkipForward />}
-      title="Stage Skipping"
-      description="Let users jump ahead mid-run — skip CONDITIONAL workflow stages from a stage's approval gate."
+      title={t('stageSkippingCard.stageSkipping')}
+      description={t('stageSkippingCard.letUsersJumpAheadMidRunSkip')}
     >
       {loading ? (
         <Skeleton className="h-9 w-full" />
@@ -69,15 +71,10 @@ export function StageSkippingCard() {
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
               <label htmlFor="stage-skipping-switch" className="text-xs font-medium">
-                Allow mid-run stage skipping
+                {t('stageSkippingCard.allowMidRunStageSkipping')}
               </label>
               <p className="text-[11px] text-muted-foreground">
-                Adds "skip to stage X" to approval gates while a run is live. Only CONDITIONAL
-                stages are skippable — required stages (requirements analysis, code generation,
-                build &amp; test, …) and initialization always run; downstream stages treat a
-                skipped stage&apos;s outputs as absent by design. Choosing which stages run in the
-                first place happens on the compose page and is not affected by this toggle. Spaces
-                can override this in their settings; applies to intents created after saving.
+                {t('stageSkippingCard.addsSkipToStageXToApproval')}
               </p>
             </div>
             <Switch
@@ -90,7 +87,7 @@ export function StageSkippingCard() {
             onClick={save}
             disabled={mode === savedMode}
             saving={saving}
-            label="Save Stage Skipping"
+            label={t('stageSkippingCard.saveStageSkipping')}
             result={saveResult}
           />
         </div>

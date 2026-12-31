@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -52,6 +53,7 @@ export function AidlcSettingsPanel({
   disabled = false,
   onChange,
 }: AidlcSettingsPanelProps) {
+  const { t } = useTranslation();
   const rows = AIDLC_SETTING_DEFINITIONS.filter(
     (definition) => authored != null && Object.hasOwn(authored, definition.key),
   );
@@ -59,7 +61,9 @@ export function AidlcSettingsPanel({
 
   return (
     <div className="space-y-2" data-testid="aidlc-settings">
-      <p className="text-xs text-muted-foreground">Customize how AI-DLC runs this intent.</p>
+      <p className="text-xs text-muted-foreground">
+        {t('aidlcSettingsPanel.customizeHowAIDLCRunsThisIntent')}
+      </p>
       <div className="grid gap-3 lg:grid-cols-2">
         {rows.map((definition) => {
           const authoredValue = authored![definition.key];
@@ -104,7 +108,9 @@ export function AidlcSettingsPanel({
                   aria-label={definition.label}
                   aria-describedby={describedBy}
                 >
-                  <SelectValue placeholder={`Select ${definition.label}`} />
+                  <SelectValue
+                    placeholder={t('aidlcSettingsPanel.selectLabel', { label: definition.label })}
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   {definition.options.map((item) => (
@@ -125,8 +131,10 @@ export function AidlcSettingsPanel({
                 data-testid={`aidlc-setting-source-${definition.key}`}
               >
                 {override === undefined
-                  ? `Scope default — ${authoredLabel}`
-                  : `Changed for this intent (scope default: ${authoredLabel})`}
+                  ? t('aidlcSettingsPanel.scopeDefaultAuthoredLabel', { authoredLabel })
+                  : t('aidlcSettingsPanel.changedForThisIntentScopeDefaultAuthoredLabel', {
+                      authoredLabel,
+                    })}
               </p>
             </div>
           );

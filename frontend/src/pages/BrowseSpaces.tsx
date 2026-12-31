@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Browse spaces: every space its Owners made discoverable, with its
 // description and Owners, so people who are not members can ask to join.
 
@@ -25,6 +27,7 @@ import { useAuth } from '@/contexts/AuthContext';
 const MAX_MESSAGE_LENGTH = 500;
 
 export default function BrowseSpaces() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { user } = useAuth();
   const [spaces, setSpaces] = useState<DiscoverableSpace[]>([]);
@@ -42,7 +45,7 @@ export default function BrowseSpaces() {
     try {
       setSpaces(await projectsService.listDiscoverable());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load spaces');
+      setError(err instanceof Error ? err.message : uiI18n.t('browse.loadFailed'));
     } finally {
       setLoading(false);
     }
@@ -76,7 +79,7 @@ export default function BrowseSpaces() {
       setAccess(asking.id, 'pending');
       setAsking(null);
     } catch (err) {
-      setAskError(err instanceof Error ? err.message : 'Failed to send the request');
+      setAskError(err instanceof Error ? err.message : t('browse.sendFailed'));
       // The space may have changed (already requested, joined or hidden).
       projectsService
         .listDiscoverable()
@@ -95,7 +98,7 @@ export default function BrowseSpaces() {
       await projectsService.withdrawAccessRequest(space.id, user.userId);
       setAccess(space.id, 'none');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to withdraw the request');
+      setError(err instanceof Error ? err.message : t('browse.withdrawFailed'));
       // The request may already have been decided: show where the user stands.
       projectsService
         .listDiscoverable()
@@ -110,14 +113,12 @@ export default function BrowseSpaces() {
     <div className="h-full">
       <div className="mb-6 flex items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Browse spaces</h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Spaces you can ask to join. Their Owners decide who gets access.
-          </p>
+          <h1 className="text-3xl font-bold tracking-tight">{t('navigation.browseSpaces')}</h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">{t('browse.description')}</p>
         </div>
         <Button variant="outline" onClick={load} className="gap-2" disabled={loading}>
           <RefreshCw className="h-4 w-4" aria-hidden="true" />
-          Refresh
+          {t('common.refresh')}
         </Button>
       </div>
 
@@ -127,8 +128,8 @@ export default function BrowseSpaces() {
           aria-hidden="true"
         />
         <Input
-          aria-label="Search spaces"
-          placeholder="Search by name, description or Owner"
+          aria-label={t('space.searchLabel')}
+          placeholder={t('browse.search')}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="pl-8"
@@ -151,39 +152,42 @@ export default function BrowseSpaces() {
           <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
             <Compass className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
             <p className="text-sm font-medium">
-              {spaces.length === 0 ? 'No discoverable spaces yet' : 'No matching spaces'}
+              {spaces.length === 0 ? t('browse.empty') : t('browse.noMatches')}
             </p>
             <p className="max-w-sm text-xs text-muted-foreground">
-              {spaces.length === 0
-                ? 'Space Owners can list a space here from its settings.'
-                : 'Try a different search.'}
+              {spaces.length === 0 ? t('browse.emptyHint') : t('browse.retrySearch')}
             </p>
           </CardContent>
         </Card>
       ) : (
-        <ul aria-label="Discoverable spaces" className="grid gap-3 md:grid-cols-2">
+        <ul aria-label={t('browse.list')} className="grid gap-3 md:grid-cols-2">
           {shown.map((space) => (
             <li key={space.id}>
               <Card className="h-full">
                 <CardContent className="flex h-full flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
                     <h2 className="text-base font-semibold">{space.name}</h2>
-                    {space.access === 'member' && <Badge variant="secondary">Joined</Badge>}
-                    {space.access === 'pending' && <Badge variant="outline">Requested</Badge>}
+                    {space.access === 'member' && (
+                      <Badge variant="secondary">{t('browse.joined')}</Badge>
+                    )}
+                    {space.access === 'pending' && (
+                      <Badge variant="outline">{t('browse.requested')}</Badge>
+                    )}
                   </div>
                   {space.description && (
                     <p className="text-sm text-muted-foreground">{space.description}</p>
                   )}
                   <p className="text-xs text-muted-foreground">
                     <span className="font-medium text-foreground">
-                      Owner{space.owners.length === 1 ? '' : 's'}:
+                      {t('browse.owners', { count: space.owners.length })}
                     </span>{' '}
-                    {space.owners.map((o) => o.email || 'Unknown').join(', ') || 'None'}
+                    {space.owners.map((o) => o.email || t('common.unknown')).join(', ') ||
+                      t('common.none')}
                   </p>
                   <div className="mt-auto flex justify-end">
                     {space.access === 'member' ? (
                       <Button size="sm" onClick={() => navigate(`/space/${space.id}`)}>
-                        Open
+                        {t('common.open')}
                       </Button>
                     ) : space.access === 'pending' ? (
                       <Button
@@ -191,9 +195,9 @@ export default function BrowseSpaces() {
                         variant="outline"
                         disabled={busy === space.id}
                         onClick={() => withdraw(space)}
-                        aria-label={`Withdraw request for ${space.name}`}
+                        aria-label={t('browse.withdrawLabel', { space: space.name })}
                       >
-                        Withdraw request
+                        {t('browse.withdraw')}
                       </Button>
                     ) : (
                       <Button
@@ -204,9 +208,9 @@ export default function BrowseSpaces() {
                           setMessage('');
                           setAskError(null);
                         }}
-                        aria-label={`Request access to ${space.name}`}
+                        aria-label={t('browse.requestLabel', { space: space.name })}
                       >
-                        Request access
+                        {t('browse.request')}
                       </Button>
                     )}
                   </div>
@@ -226,20 +230,20 @@ export default function BrowseSpaces() {
         <DialogContent className="sm:max-w-md">
           <form onSubmit={submitRequest}>
             <DialogHeader>
-              <DialogTitle>Request access</DialogTitle>
+              <DialogTitle>{t('browse.request')}</DialogTitle>
               <DialogDescription>
-                Ask the Owners of {asking?.name} to add you. They see your email and your message.
+                {t('browse.ask', { space: asking?.name ?? '' })}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-1.5 py-4">
-              <Label htmlFor="access-request-message">Message (optional)</Label>
+              <Label htmlFor="access-request-message">{t('browse.message')}</Label>
               <Textarea
                 id="access-request-message"
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 maxLength={MAX_MESSAGE_LENGTH}
                 rows={3}
-                placeholder="Why you need access"
+                placeholder={t('browse.reason')}
               />
               {askError && (
                 <p role="alert" className="text-sm text-destructive">
@@ -254,10 +258,10 @@ export default function BrowseSpaces() {
                 onClick={() => setAsking(null)}
                 disabled={!!busy}
               >
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" disabled={!!busy}>
-                {busy ? 'Sending...' : 'Send request'}
+                {busy ? t('common.sending') : t('browse.send')}
               </Button>
             </DialogFooter>
           </form>

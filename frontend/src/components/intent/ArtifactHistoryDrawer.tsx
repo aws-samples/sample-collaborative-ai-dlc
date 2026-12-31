@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { artifactReference } from '@/contexts/artifactContent';
 import {
   parseStructuredBlock,
@@ -65,6 +67,7 @@ function ArtifactHistoryDrawerContent({
   artifact: IntentArtifact;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const { projectId, intentId } = useIntent();
   const reference = artifactReference(artifact);
   const [open, setOpen] = useState(false);
@@ -87,7 +90,12 @@ function ArtifactHistoryDrawerContent({
         if (!cancelled) setHistory(result);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load history');
+        if (!cancelled)
+          setError(
+            err instanceof Error
+              ? err.message
+              : uiI18n.t('artifactHistoryDrawer.couldNotLoadHistory'),
+          );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -110,7 +118,7 @@ function ArtifactHistoryDrawerContent({
         await intentsService.artifactVersion(projectId, intentId, reference, version.versionId),
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load version');
+      setError(err instanceof Error ? err.message : t('artifactHistoryDrawer.couldNotLoadVersion'));
     } finally {
       setLoading(false);
     }
@@ -133,8 +141,10 @@ function ArtifactHistoryDrawerContent({
         variant="ghost"
         size="icon"
         className={cn('h-7 w-7 shrink-0', className)}
-        title="Document history"
-        aria-label={`History for ${artifact.title || artifact.id}`}
+        title={t('artifactHistoryDrawer.documentHistory')}
+        aria-label={t('artifactHistoryDrawer.historyForValue', {
+          value: artifact.title || artifact.id,
+        })}
         onClick={(event) => {
           event.stopPropagation();
           setOpen(true);
@@ -146,13 +156,14 @@ function ArtifactHistoryDrawerContent({
         <SheetHeader className="border-b px-5 py-4 pr-12">
           <SheetTitle className="text-base">{title}</SheetTitle>
           <SheetDescription>
-            Generation {artifact.generation ?? 1} with {versionCount} archived version
-            {versionCount === 1 ? '' : 's'}
+            {t('artifactHistoryDrawer.generation')} {artifact.generation ?? 1}{' '}
+            {t('artifactHistoryDrawer.with')} {versionCount}{' '}
+            {uiI18n.t('quantities.archivedVersionLabel', { count: versionCount })}
           </SheetDescription>
         </SheetHeader>
         <div className="grid min-h-0 flex-1 grid-cols-1 sm:grid-cols-[minmax(150px,220px)_minmax(0,1fr)]">
           <ScrollArea className="max-h-40 border-b sm:max-h-none sm:border-b-0 sm:border-r">
-            <nav className="space-y-1 p-2" aria-label="Versions">
+            <nav className="space-y-1 p-2" aria-label={t('artifactHistoryDrawer.versions')}>
               {history && (
                 <>
                   {history.current && (
@@ -179,11 +190,15 @@ function ArtifactHistoryDrawerContent({
               {(loading || currentLoading) && !content && (
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <LoaderCircle className="h-4 w-4 animate-spin" />
-                  Loading version
+                  {t('artifactHistoryDrawer.loadingVersion')}
                 </div>
               )}
               {error && (
-                <Alert tone="danger" title="This version couldn't be loaded" className="mb-4">
+                <Alert
+                  tone="danger"
+                  title={t('artifactHistoryDrawer.thisVersionCouldnTBeLoaded')}
+                  className="mb-4"
+                >
                   {error}
                 </Alert>
               )}
@@ -201,10 +216,10 @@ function ArtifactHistoryDrawerContent({
                 !currentLoading && (
                   <p className="text-sm text-muted-foreground">
                     {currentUnavailable === 'too_large'
-                      ? 'This version is too large to display here.'
+                      ? t('artifactHistoryDrawer.thisVersionIsTooLargeToDisplay')
                       : currentUnavailable === 'error'
-                        ? "This version couldn't be loaded. Reload the intent to try again."
-                        : 'No content recorded.'}
+                        ? t('artifactHistoryDrawer.thisVersionCouldnTBeLoadedReload')
+                        : t('artifactHistoryDrawer.noContentRecorded')}
                   </p>
                 )
               )}
@@ -223,17 +238,23 @@ function VersionHeader({
   summary: ArtifactVersionSummary;
   artifactId: string;
 }) {
+  const { t } = useTranslation();
   const when = summary.current ? summary.createdAt : summary.archivedAt;
   return (
     <div className="mb-4 space-y-1 border-b pb-3">
       <p className="text-sm font-medium">
         {summary.current
-          ? `Current generation ${summary.generation}`
-          : `Generation ${summary.generation}`}
+          ? t('artifactHistoryDrawer.currentGenerationGeneration', {
+              generation: summary.generation,
+            })
+          : t('artifactHistoryDrawer.generationGeneration', { generation: summary.generation })}
       </p>
       <p className="text-xs text-muted-foreground">
-        <RelativeTime value={when} prefix={summary.current ? 'Created' : 'Archived'} />
-        {summary.actor ? ` by ${summary.actor}` : ''}
+        <RelativeTime
+          value={when}
+          prefix={summary.current ? t('space.created') : t('discussionComposer.archived')}
+        />
+        {summary.actor ? uiI18n.t('artifactHistoryDrawer.byActor', { actor: summary.actor }) : ''}
         {summary.unitSlug ? ` · ${humanizeSlug(summary.unitSlug)}` : ''}
       </p>
       {summary.restartReason && (
@@ -242,10 +263,14 @@ function VersionHeader({
       <TechnicalDetails
         className="pt-1"
         items={[
-          { label: 'Version id', value: summary.versionId, copy: true },
-          { label: 'Artifact id', value: artifactId, copy: true },
-          { label: 'Stage instance', value: summary.stageInstanceId, copy: true },
-          { label: 'Content hash', value: summary.contentHash, copy: true },
+          { label: t('artifactHistoryDrawer.versionId'), value: summary.versionId, copy: true },
+          { label: t('artifactHistoryDrawer.artifactId'), value: artifactId, copy: true },
+          {
+            label: t('artifactHistoryDrawer.stageInstance'),
+            value: summary.stageInstanceId,
+            copy: true,
+          },
+          { label: t('artifactHistoryDrawer.contentHash'), value: summary.contentHash, copy: true },
         ]}
       />
     </div>
@@ -261,6 +286,7 @@ function VersionButton({
   selected: boolean;
   onClick: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <button
       type="button"
@@ -272,7 +298,9 @@ function VersionButton({
       onClick={onClick}
     >
       <span className="block font-medium">
-        {version.current ? 'Current' : `Generation ${version.generation}`}
+        {version.current
+          ? t('discussionComposer.current')
+          : t('artifactHistoryDrawer.generationGeneration', { generation: version.generation })}
       </span>
       <span className="mt-0.5 block text-muted-foreground">
         <RelativeTime value={version.current ? version.createdAt : version.archivedAt} />
@@ -350,7 +378,7 @@ function itemTitle(item: StructuredItem, index: number): { title: string; field:
   }
   const id = item.id;
   if (typeof id === 'string' && id.trim()) return { title: humanizeSlug(id), field: 'id' };
-  return { title: `Item ${index + 1}`, field: null };
+  return { title: uiI18n.t('artifactHistoryDrawer.itemValue', { value: index + 1 }), field: null };
 }
 
 function fieldLabel(name: string): string {

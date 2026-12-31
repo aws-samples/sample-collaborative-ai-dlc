@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { projectsService, type CreateProjectInput } from '../services/projects';
 import { trackersService, type ExternalProject } from '../services/trackers';
@@ -49,8 +50,6 @@ interface Props {
   gitAuthorizationFailed?: boolean;
 }
 
-const STEP_LABELS = ['Git Provider', 'Git Repositories', 'Issue Trackers', 'Details'] as const;
-
 // Short name for space naming: the last path segment for owner/repo ids, the
 // repository name for a CodeCommit ARN (whose last ':' segment is the name).
 const repoShortName = (id: string) => {
@@ -73,6 +72,13 @@ export function CreateSpaceWizard({
   resumeDraft,
   gitAuthorizationFailed = false,
 }: Props) {
+  const { t } = useTranslation();
+  const STEP_LABELS = [
+    t('wizard.git'),
+    t('wizard.repositories'),
+    t('wizard.trackers'),
+    t('wizard.details'),
+  ];
   const resumingGit = resumeDraft?.oauthTarget === 'git';
   const [requestedStep, setStep] = useState(
     resumingGit ? (gitAuthorizationFailed ? 1 : 2) : resumeDraft ? 3 : 1,
@@ -307,7 +313,7 @@ export function CreateSpaceWizard({
     )
       return;
     if (selectedRepos.length > 0 && !selectedRepos.includes(primaryRepo)) {
-      setError('Select exactly one primary repository.');
+      setError(t('wizard.onePrimary'));
       return;
     }
     submittingRef.current = true;
@@ -316,12 +322,12 @@ export function CreateSpaceWizard({
     try {
       const gitProvider = formData.gitProvider;
       if (!gitProvider) {
-        setError('Select a git provider.');
+        setError(t('wizard.providerRequired'));
         setSubmitting(false);
         return;
       }
       if (!workflowId) {
-        setError('Select a workflow for the space.');
+        setError(t('wizard.workflowRequired'));
         setSubmitting(false);
         return;
       }
@@ -413,7 +419,7 @@ export function CreateSpaceWizard({
       onCreated();
       close();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create space');
+      setError(err instanceof Error ? err.message : t('wizard.createError'));
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -499,10 +505,14 @@ export function CreateSpaceWizard({
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-      <PageHeader title="New space" />
+      <PageHeader title={t('space.newAction')} />
       <div className="flex justify-center">
         <h2 ref={headingRef} tabIndex={-1} className="sr-only">
-          Step {stepIndex + 1} of {steps.length}: {STEP_LABELS[step - 1]}
+          {t('wizard.step', {
+            current: stepIndex + 1,
+            total: steps.length,
+            label: steps[stepIndex],
+          })}
         </h2>
         <StepProgress
           step={stepIndex + 1}
@@ -519,7 +529,7 @@ export function CreateSpaceWizard({
 
       {integrations.loading && (
         <p role="status" className="text-sm text-muted-foreground">
-          Loading integrations…
+          {t('wizard.loading')}
         </p>
       )}
       {integrations.failed && (
@@ -527,18 +537,15 @@ export function CreateSpaceWizard({
           tone="danger"
           action={
             <Button type="button" variant="outline" size="sm" onClick={integrations.refresh}>
-              Retry
+              {t('common.retry')}
             </Button>
           }
         >
-          Could not load integration configuration. Retry to see the available providers.
+          {t('wizard.integrationError')}
         </Alert>
       )}
       {integrationsReady && integrations.availableProviders.length === 0 && (
-        <Alert tone="warning">
-          No Git providers are configured. Ask a platform admin to configure one in Platform Admin ›
-          Source Control.
-        </Alert>
+        <Alert tone="warning">{t('wizard.noProviders')}</Alert>
       )}
       {step === 1 && integrationsReady && (
         <SpaceGitProviderStep

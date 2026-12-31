@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import {
   createContext,
   useCallback,
@@ -352,12 +353,12 @@ function gapMarker(key: string, seq: number, timestamp: string): IntentOutput {
     seq,
     stageInstanceId: key === INTENT_OUTPUT_KEY ? null : key,
     kind: 'system',
-    content: '\n… Part of the output is not shown here (too large to display) …\n\n',
+    content: uiI18n.t('intentContext.partOfTheOutputIsNotShown2'),
     timestamp,
     display: {
       type: 'system',
       level: 'info',
-      title: 'Part of the output is not shown here (too large to display)',
+      title: uiI18n.t('intentContext.partOfTheOutputIsNotShown'),
     },
   };
 }
@@ -630,7 +631,7 @@ export function IntentProvider({
     const failure = remoteDetail.error;
     if (!failure || isCancelled(failure)) return;
     const status = errorHttpStatus(failure);
-    setError(failure.message || 'Failed to load intent');
+    setError(failure.message || uiI18n.t('intentContext.failedToLoadIntent'));
     setErrorStatus(status);
     setLoading(false);
     if (status !== null && [403, 404, 410].includes(status)) {
@@ -1472,7 +1473,9 @@ export function IntentProvider({
       // native intent has no stage for its output, so everything its agent
       // prints is in this one pane.
       if (key === INTENT_OUTPUT_KEY) {
-        return isNativeIntent(detail?.intent) ? 'Agent output' : 'Workspace setup';
+        return isNativeIntent(detail?.intent)
+          ? uiI18n.t('intentContext.agentOutput')
+          : uiI18n.t('intentContext.workspaceSetup');
       }
       const row = detail?.stages.find((s) => s.stageInstanceId === key);
       return row?.stageId ?? key;
@@ -1482,6 +1485,7 @@ export function IntentProvider({
 
   const phaseNameOf = useCallback(
     (phasePath: string): string => {
+      if (phasePath === '(ungrouped)') return uiI18n.t('intentContext.ungrouped');
       const capitalize = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
       if (!workflowPhases) return capitalize(phasePath);
       const node = workflowPhases.find((p) => p.path === phasePath);

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { artifactReference } from '@/contexts/artifactContent';
 import {
   Fragment,
@@ -474,6 +476,7 @@ export function PreviewReferenceText({
 }
 
 function MermaidDiagram({ source }: { source: string }) {
+  const { t } = useTranslation();
   const reactId = useId();
   const diagramId = `mermaid-${reactId.replace(/:/g, '')}`;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -506,7 +509,10 @@ function MermaidDiagram({ source }: { source: string }) {
         if (cancelled) return;
         setState({
           status: 'error',
-          error: error instanceof Error ? error.message : 'Unable to render Mermaid diagram',
+          error:
+            error instanceof Error
+              ? error.message
+              : uiI18n.t('artifactMarkdown.unableToRenderMermaidDiagram'),
         });
       });
 
@@ -519,7 +525,7 @@ function MermaidDiagram({ source }: { source: string }) {
     return (
       <div className="not-prose my-3 rounded-md border border-destructive/30 bg-destructive/5 p-3">
         <p className="mb-2 text-xs font-medium text-destructive">
-          Mermaid diagram failed to render
+          {t('artifactMarkdown.mermaidDiagramFailedToRender')}
         </p>
         <pre className="overflow-x-auto whitespace-pre-wrap text-xs text-muted-foreground">
           {state.error}
@@ -545,7 +551,7 @@ function MermaidDiagram({ source }: { source: string }) {
             dangerouslySetInnerHTML={{ __html: state.svg }}
           />
         ) : (
-          <p className="text-xs text-muted-foreground">Rendering diagram...</p>
+          <p className="text-xs text-muted-foreground">{t('artifactMarkdown.renderingDiagram')}</p>
         )}
       </div>
     </div>

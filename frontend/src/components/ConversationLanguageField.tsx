@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Output-language picker (#784), used by the intent draft and the space's agent
 // settings. Members choose a language by name from a list; "Other" opens a
 // field for any other BCP 47 tag, with a live display-name preview. Only a
@@ -44,10 +46,12 @@ export function ConversationLanguageField({
   disabled,
   onChange,
   id = 'intent-conversation-language',
-  label = 'Output language',
+  label: suppliedLabel,
   note,
   onInvalidChange,
 }: Props) {
+  const { t } = useTranslation();
+  const label = suppliedLabel ?? t('agentLanguage.label');
   const languages = useMemo(() => commonConversationLanguages(), []);
   const listed = value !== null && languages.some((language) => language.tag === value);
   // "Other" stays open after the member picks it, even before a tag is typed.
@@ -139,20 +143,20 @@ export function ConversationLanguageField({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={DEFAULT_OPTION}>Default (not set)</SelectItem>
+          <SelectItem value={DEFAULT_OPTION}>{t('agentLanguage.defaultOption')}</SelectItem>
           {languages.map((language) => (
             <SelectItem key={language.tag} value={language.tag}>
               {language.label}
             </SelectItem>
           ))}
-          <SelectItem value={OTHER_OPTION}>Other (BCP 47 tag)…</SelectItem>
+          <SelectItem value={OTHER_OPTION}>{t('agentLanguage.otherOption')}</SelectItem>
         </SelectContent>
       </Select>
       {showOther && (
         <Input
           id={otherId}
-          aria-label={`${label} tag`}
-          placeholder='BCP 47 tag, e.g. "ca" or "pt-AO"'
+          aria-label={uiI18n.t('conversationLanguageField.labelTag', { label })}
+          placeholder={t('conversationLanguageField.bcp47TagEGCaOr')}
           value={text}
           disabled={disabled}
           onChange={(e) => {
@@ -189,8 +193,11 @@ export function ConversationLanguageField({
       ) : (
         <p className="text-xs text-muted-foreground">
           {preview
-            ? `Agents write artifacts, questions and summaries in ${preview}; code and commit messages stay in English.${note ? ` ${note}` : ''}`
-            : 'Not set — agents keep the default behaviour.'}
+            ? t('conversationLanguageField.agentsWriteArtifactsQuestionsAndSummariesIn', {
+                preview,
+                value: note ? ` ${note}` : '',
+              })
+            : t('agentLanguage.defaultHint')}
         </p>
       )}
     </div>

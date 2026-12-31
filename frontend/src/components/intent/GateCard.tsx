@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useGateAttachments } from '@/hooks/useGateAttachments';
 import { GateAttachments, GateAttachmentControl, GateAttachmentFiles } from './GateAttachments';
 import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFeedback';
@@ -64,6 +66,15 @@ export function GateCard({
   onRetry,
   hideConnectionAlert,
 }: GateCardProps) {
+  const { t } = useTranslation();
+  const displayOption = (option: string) => {
+    const label = gateOptionLabel(option);
+    if (label === 'Approve') return t('gate.approve');
+    if (label === 'Request changes') return t('gate.requestChanges');
+    if (label === 'Reject') return t('gate.reject');
+    return label;
+  };
+
   const intentContext = useIntent();
   const supportsAttachments = intentContext.detail?.intent?.gateAttachmentsSupported === true;
   const upload = useGateAttachments(
@@ -186,15 +197,17 @@ export function GateCard({
         <CardContent className="space-y-3 py-3">
           <div>
             <p className="text-sm font-medium">
-              Review the results of {gateStageNameOf(gate.stageInstanceId ?? gate.humanTaskId)}
+              {t('gateCard.reviewTheResultsOf')}{' '}
+              {gateStageNameOf(gate.stageInstanceId ?? gate.humanTaskId)}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              The agent finished this stage and produced {stageArtifacts.length} artifact
-              {stageArtifacts.length === 1 ? '' : 's'}. Review them and approve or request changes.
+              {t('gateCard.theAgentFinishedThisStageAndProduced')} {stageArtifacts.length}{' '}
+              {uiI18n.t('quantities.artifactLabel', { count: stageArtifacts.length })}
+              {uiI18n.t('gateCard.reviewThemAndApproveOrRequestChanges')}
             </p>
             {gate.loopBackReason && (
               <p className="mt-1 text-xs text-warning-fg">
-                The agent recommends revising the generated code: {gate.loopBackReason}
+                {t('gateCard.theAgentRecommendsRevisingTheGeneratedCode')} {gate.loopBackReason}
                 {gate.loopBackStatus !== 'offered' && gate.loopBackNote
                   ? ` ${gate.loopBackNote}`
                   : ''}
@@ -217,7 +230,7 @@ export function GateCard({
               }
             >
               <ClipboardCheck className="mr-1.5 h-4 w-4" />
-              Review stage
+              {t('gateCard.reviewStage')}
             </Button>
           </div>
         </CardContent>
@@ -234,7 +247,7 @@ export function GateCard({
         <div className="pb-2">{notice}</div>
         <Card className="border-agent-waiting/40 bg-agent-waiting/5 shadow-none">
           <CardContent className="space-y-3 p-3">
-            <p className="text-sm font-medium">{gate.prompt || 'Review verdict required'}</p>
+            <p className="text-sm font-medium">{gate.prompt || t('gate.verdictRequired')}</p>
             {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
             <div className="flex flex-wrap gap-2">
               {options.length > 0 ? (
@@ -251,7 +264,7 @@ export function GateCard({
                       })
                     }
                   >
-                    {gateOptionLabel(opt)}
+                    {displayOption(opt)}
                   </Button>
                 ))
               ) : (
@@ -261,7 +274,7 @@ export function GateCard({
                     size="sm"
                     onClick={() => onAnswer(gate, { answer: 'approve', status: 'approved' })}
                   >
-                    Approve
+                    {t('gate.approve')}
                   </Button>
                   <Button
                     disabled={readOnly}
@@ -269,7 +282,7 @@ export function GateCard({
                     variant="outline"
                     onClick={() => onAnswer(gate, { answer: 'reject', status: 'rejected' })}
                   >
-                    Reject
+                    {t('gate.reject')}
                   </Button>
                 </>
               )}
@@ -306,10 +319,12 @@ export function GateCard({
           <CardContent className="space-y-3 p-3">
             {gate.unitSlug && (
               <Badge variant="outline" size="sm" className="font-normal">
-                unit {gate.unitSlug}
+                {t('gateCard.unit')} {gate.unitSlug}
               </Badge>
             )}
-            <p className="whitespace-pre-line text-sm">{displayPrompt || 'Approval required'}</p>
+            <p className="whitespace-pre-line text-sm">
+              {displayPrompt || t('gate.approvalRequired')}
+            </p>
             {walkingSkeletonBranch && (
               <UnitBranchEntry
                 item={walkingSkeletonBranch}
@@ -322,17 +337,17 @@ export function GateCard({
                   htmlFor={`gate-feedback-${gate.humanTaskId}`}
                   className="text-sm font-medium"
                 >
-                  Feedback for requested changes (optional)
+                  {t('gate.feedbackLabel')}
                 </Label>
                 <CollaborativeTextarea
                   yText={feedbackText}
                   awareness={awareness}
                   disabled={cannotEdit || documentReadOnly || !synced}
                   id={`gate-feedback-${gate.humanTaskId}`}
-                  aria-label="Feedback for requested changes (optional)"
+                  aria-label={t('gate.feedbackLabel')}
                   value={feedback}
                   onChange={setFeedback}
-                  placeholder="Describe what should change. Sent when you choose “Request changes” so the agent can revise the work."
+                  placeholder={t('gate.feedbackPlaceholder')}
                   rows={2}
                   className="w-full rounded-md border border-border bg-background px-2 py-1 text-sm"
                 />
@@ -359,7 +374,7 @@ export function GateCard({
                       })
                     }
                   >
-                    {gateOptionLabel(opt)}
+                    {displayOption(opt)}
                   </Button>
                 ))
               ) : (
@@ -368,7 +383,7 @@ export function GateCard({
                   size="sm"
                   onClick={() => onAnswer(gate, { answer: { approved: true }, status: 'approved' })}
                 >
-                  Approve
+                  {t('gate.approve')}
                 </Button>
               )}
             </div>
@@ -444,13 +459,13 @@ export function GateCard({
                     <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-primary/10 text-primary">
                       <FilePenLine aria-hidden="true" className="size-3.5" />
                     </span>
-                    Add a note to the agent (optional)
+                    {t('gateCard.addANoteToTheAgentOptional')}
                   </span>
                 }
               >
                 <CollaborativeTextarea
                   id={`gate-note-${gate.humanTaskId}`}
-                  aria-label="Add a note to the agent (optional)"
+                  aria-label={t('gateCard.addANoteToTheAgentOptional')}
                   yText={agentNote.yText}
                   awareness={agentNote.awareness}
                   value={agentNote.value}
@@ -458,7 +473,7 @@ export function GateCard({
                   disabled={readOnly || agentNote.disabled}
                   onFocus={agentNote.onFocus}
                   onBlur={agentNote.onBlur}
-                  placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
+                  placeholder={t('gateCard.redirectTheAgentIfItIsHeading')}
                   rows={4}
                   className="rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm"
                 />

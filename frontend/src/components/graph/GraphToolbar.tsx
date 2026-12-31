@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useId, useState, type ReactNode, type RefObject } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -66,21 +67,22 @@ const DESKTOP_QUERY = '(min-width: 640px)';
 export function GraphToolbar(props: GraphToolbarProps) {
   const { title, headerLeading, search, onSearchChange, searchRef, onToggleMinimap } = props;
   const desktop = useMediaQuery(DESKTOP_QUERY);
+  const { t } = useTranslation();
 
   const overlayToggles: GraphViewToggle[] = [
     {
       id: 'clusters',
-      label: 'Group by type',
+      label: t('graphKeyboardHelp.groupByType'),
       checked: props.showClusters,
       onCheckedChange: props.onToggleClusters,
       shortcut: 'C',
-      hint: 'Draw a hull around records of the same type',
+      hint: t('graphToolbar.drawAHullAroundRecords'),
     },
     ...(onToggleMinimap
       ? [
           {
             id: 'minimap',
-            label: 'Minimap',
+            label: t('graphMinimap.minimap'),
             checked: props.showMinimap,
             onCheckedChange: onToggleMinimap,
             shortcut: 'M',
@@ -89,14 +91,14 @@ export function GraphToolbar(props: GraphToolbarProps) {
       : []),
     {
       id: 'stats',
-      label: 'Statistics',
+      label: t('graphToolbar.statistics'),
       checked: props.showStats,
       onCheckedChange: props.onToggleStats,
       shortcut: 'S',
     },
     {
       id: 'legend',
-      label: 'Legend',
+      label: t('graphLegend.legend'),
       checked: props.showLegend,
       onCheckedChange: props.onToggleLegend,
     },
@@ -113,7 +115,7 @@ export function GraphToolbar(props: GraphToolbarProps) {
             <Network className="h-3.5 w-3.5 text-primary" />
           </div>
           <h2 className="truncate text-sm font-semibold leading-none">
-            {title || 'Knowledge graph'}
+            {title || t('graphToolbar.knowledgeGraph')}
           </h2>
         </div>
 
@@ -123,14 +125,14 @@ export function GraphToolbar(props: GraphToolbarProps) {
             ref={searchRef}
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Find a node…"
-            aria-label="Search nodes"
+            placeholder={t('graphToolbar.findANode')}
+            aria-label={t('graphKeyboardHelp.searchNodes')}
             className="h-8 w-full pl-7 pr-6 text-xs"
           />
           {search && (
             <button
               onClick={() => onSearchChange('')}
-              aria-label="Clear search"
+              aria-label={t('space.clearSearch')}
               className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center text-muted-foreground hover:text-foreground"
             >
               <X className="h-3 w-3" />
@@ -147,10 +149,10 @@ export function GraphToolbar(props: GraphToolbarProps) {
             className="gap-1 px-2 sm:px-3"
             onClick={props.onToggleFilters}
             aria-expanded={props.showFilters}
-            aria-label="Filter by type"
+            aria-label={t('graphToolbar.filterByType')}
           >
             <Filter className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Filter by type</span>
+            <span className="hidden sm:inline">{t('graphToolbar.filterByType')}</span>
             {props.typeFilterCount > 0 && (
               <Badge variant="default" size="sm" className="ml-0.5 h-4 min-w-4 justify-center px-1">
                 {props.typeFilterCount}
@@ -174,31 +176,32 @@ interface ViewProps extends GraphToolbarProps {
 }
 
 function ViewMenu({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps) {
+  const { t } = useTranslation();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" className="gap-1.5 px-2.5">
           <SlidersHorizontal className="h-3.5 w-3.5" />
-          View
+          {t('graphToolbar.view')}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" aria-label="View" className="min-w-56">
-        <DropdownMenuLabel>Layout</DropdownMenuLabel>
+      <DropdownMenuContent align="end" aria-label={t('graphToolbar.view')} className="min-w-56">
+        <DropdownMenuLabel>{t('graphToolbar.layout')}</DropdownMenuLabel>
         <DropdownMenuRadioGroup
           value={layoutMode}
           onValueChange={(v) => onLayoutModeChange(v === 'hierarchical' ? 'hierarchical' : 'force')}
         >
           <DropdownMenuRadioItem value="force">
-            Automatic layout
+            {t('graphKeyboardHelp.automaticLayout')}
             <DropdownMenuShortcut>1</DropdownMenuShortcut>
           </DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="hierarchical">
-            Hierarchy
+            {t('graphToolbar.hierarchy')}
             <DropdownMenuShortcut>2</DropdownMenuShortcut>
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel>Overlays</DropdownMenuLabel>
+        <DropdownMenuLabel>{t('graphToolbar.overlays')}</DropdownMenuLabel>
         {overlayToggles.map((toggle) => (
           <DropdownMenuCheckboxItem
             key={toggle.id}
@@ -216,40 +219,43 @@ function ViewMenu({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps)
 
 function ViewSheet({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps) {
   const [open, setOpen] = useState(false);
+  const { t } = useTranslation();
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
         <Button variant="outline" size="sm" className="gap-1.5 px-2.5">
           <SlidersHorizontal className="h-3.5 w-3.5" />
-          View
+          {t('graphToolbar.view')}
         </Button>
       </SheetTrigger>
       <SheetContent side="bottom" className="max-h-[85vh] overflow-y-auto rounded-t-xl pb-8">
         <SheetHeader className="text-left">
-          <SheetTitle>View</SheetTitle>
-          <SheetDescription>Choose what the graph shows and how it is laid out.</SheetDescription>
+          <SheetTitle>{t('graphToolbar.view')}</SheetTitle>
+          <SheetDescription>{t('graphToolbar.chooseWhatTheGraphShows')}</SheetDescription>
         </SheetHeader>
         <div className="mt-4 space-y-5">
           <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-muted-foreground">Layout</h3>
+            <h3 className="text-xs font-semibold text-muted-foreground">
+              {t('graphToolbar.layout')}
+            </h3>
             <ToggleGroup
               type="single"
               value={layoutMode}
               onValueChange={(value) => {
                 if (value) onLayoutModeChange(value === 'hierarchical' ? 'hierarchical' : 'force');
               }}
-              aria-label="Layout"
+              aria-label={t('graphToolbar.layout')}
               className="w-full"
             >
               <ToggleGroupItem value="force" className="flex-1 text-xs">
-                Automatic
+                {t('graphToolbar.automatic')}
               </ToggleGroupItem>
               <ToggleGroupItem value="hierarchical" className="flex-1 text-xs">
-                Hierarchy
+                {t('graphToolbar.hierarchy')}
               </ToggleGroupItem>
             </ToggleGroup>
           </section>
-          <SwitchList title="Overlays" toggles={overlayToggles} />
+          <SwitchList title={t('graphToolbar.overlays')} toggles={overlayToggles} />
         </div>
       </SheetContent>
     </Sheet>

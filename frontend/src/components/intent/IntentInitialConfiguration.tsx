@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
@@ -41,6 +43,7 @@ export function IntentInitialConfiguration({
   onConfigured: (intent: Intent, result?: { releaseSelectionFallback: boolean }) => void;
   onCancel?: () => void;
 }) {
+  const { t } = useTranslation();
   const editing = !intent.configurationPending;
   const currentReleaseId = intent.methodologyRelease?.releaseId ?? null;
   const { role, nativeExecution } = useSpacePermissions();
@@ -69,7 +72,7 @@ export function IntentInitialConfiguration({
         if (!channels.pinningEnabled) {
           if (requestedReleaseId || editing)
             throw new Error(
-              'AI-DLC version selection is disabled. The requested version cannot be selected.',
+              uiI18n.t('intentInitialConfiguration.aiDLCVersionSelectionIsDisabledThe'),
             );
           return;
         }
@@ -90,14 +93,16 @@ export function IntentInitialConfiguration({
           requestedReleaseId &&
           !offered.some((release) => release.releaseId === requestedReleaseId)
         )
-          throw new Error(
-            'The requested AI-DLC version is no longer available. Choose an available version.',
-          );
+          throw new Error(uiI18n.t('intentInitialConfiguration.theRequestedAIDLCVersionIsNo'));
       })
       .catch((cause) => {
         if (!cancelled) {
           setRegistryUnavailable(true);
-          setLoadError(cause instanceof Error ? cause.message : 'Could not load AI-DLC versions');
+          setLoadError(
+            cause instanceof Error
+              ? cause.message
+              : uiI18n.t('intentInitialConfiguration.couldNotLoadAIDLCVersions'),
+          );
         }
       })
       .finally(() => {
@@ -178,7 +183,11 @@ export function IntentInitialConfiguration({
       }
       onConfigured(updated, { releaseSelectionFallback });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not configure draft');
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : t('intentInitialConfiguration.couldNotConfigureDraft'),
+      );
     } finally {
       setSaving(false);
     }
@@ -191,7 +200,7 @@ export function IntentInitialConfiguration({
         !testReleaseMode &&
         !fromIntentId && (
           <div>
-            <Label htmlFor="intent-engine">Engine</Label>
+            <Label htmlFor="intent-engine">{t('intentInitialConfiguration.engine')}</Label>
             <Select
               value={engine}
               onValueChange={(value) => setEngine(value as 'platform' | 'native')}
@@ -201,18 +210,22 @@ export function IntentInitialConfiguration({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="platform">Platform workflow</SelectItem>
-                <SelectItem value="native">Native AI-DLC</SelectItem>
+                <SelectItem value="platform">
+                  {t('intentInitialConfiguration.platformWorkflow')}
+                </SelectItem>
+                <SelectItem value="native">
+                  {t('intentInitialConfiguration.nativeAIDLC')}
+                </SelectItem>
               </SelectContent>
             </Select>
           </div>
         )}
       {engine === 'native' ? (
         <div>
-          <Label htmlFor="intent-primary-repo">Primary repository</Label>
+          <Label htmlFor="intent-primary-repo">{t('wizard.primaryRepo')}</Label>
           <Select value={primaryRepo} onValueChange={setPrimaryRepo} disabled={disabled || saving}>
             <SelectTrigger id="intent-primary-repo">
-              <SelectValue placeholder="Select a repository" />
+              <SelectValue placeholder={t('intentInitialConfiguration.selectARepository')} />
             </SelectTrigger>
             <SelectContent>
               {(project.repos ?? []).map((repo) => (
@@ -228,8 +241,10 @@ export function IntentInitialConfiguration({
           {!defaultFallback && (
             <>
               <div className="flex items-center gap-1">
-                <Label htmlFor="intent-methodology-release">AI-DLC version</Label>
-                <span className="text-destructive" title="Required" aria-hidden="true">
+                <Label htmlFor="intent-methodology-release">
+                  {t('intentInitialConfiguration.aiDLCVersion')}
+                </Label>
+                <span className="text-destructive" title={t('common.required')} aria-hidden="true">
                   *
                 </span>
               </div>
@@ -245,20 +260,23 @@ export function IntentInitialConfiguration({
                 }}
               >
                 <SelectTrigger id="intent-methodology-release">
-                  <SelectValue placeholder="Loading versions…" />
+                  <SelectValue placeholder={t('intentInitialConfiguration.loadingVersions')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__default__">Platform default</SelectItem>
+                  <SelectItem value="__default__">{t('wizard.default')}</SelectItem>
                   {currentReleaseId &&
                     !releases.some((release) => release.releaseId === currentReleaseId) && (
                       <SelectItem value={currentReleaseId} disabled>
-                        {intent.methodologyRelease?.upstreamVersion ?? currentReleaseId} (current)
+                        {intent.methodologyRelease?.upstreamVersion ?? currentReleaseId}{' '}
+                        {t('intentInitialConfiguration.current')}
                       </SelectItem>
                     )}
                   {releases.map((release) => (
                     <SelectItem key={release.releaseId} value={release.releaseId}>
                       {releaseVersionLabel(release)}
-                      {release.releaseId === stable ? ' (stable, default)' : ''}
+                      {release.releaseId === stable
+                        ? uiI18n.t('intentInitialConfiguration.stableDefault')
+                        : ''}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -274,11 +292,10 @@ export function IntentInitialConfiguration({
                   disabled={disabled || saving}
                   onChange={(e) => setAutonomous(e.target.checked)}
                 />
-                Autonomous construction
+                {t('intentInitialConfiguration.autonomousConstruction')}
               </label>
               <p className="mt-1 text-xs text-muted-foreground">
-                Continue after the first construction approval. Questions, plan approvals and
-                blocking failures still stop the run.
+                {t('intentInitialConfiguration.continueAfterTheFirstConstructionApprovalQuestions')}
               </p>
             </div>
           )}
@@ -291,7 +308,7 @@ export function IntentInitialConfiguration({
                 }
               >
                 {defaultFallback
-                  ? 'AI-DLC versions could not be loaded. You can continue with the platform default or retry version selection.'
+                  ? uiI18n.t('intentInitialConfiguration.aiDLCVersionsCouldNotBeLoaded')
                   : loadError}
               </p>
               <Button
@@ -300,7 +317,7 @@ export function IntentInitialConfiguration({
                 disabled={loading || disabled || saving}
                 onClick={() => setLoadAttempt((attempt) => attempt + 1)}
               >
-                Retry version selection
+                {t('intentInitialConfiguration.retryVersionSelection')}
               </Button>
             </div>
           )}
@@ -313,7 +330,7 @@ export function IntentInitialConfiguration({
       )}
       {editing && (
         <p className="text-xs text-muted-foreground">
-          Your scope and stages will be checked against the selected version before saving.
+          {t('intentInitialConfiguration.yourScopeAndStagesWillBeChecked')}
         </p>
       )}
       <div className="flex items-center gap-2">
@@ -331,11 +348,13 @@ export function IntentInitialConfiguration({
           }
         >
           {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {editing ? 'Save version' : 'Use this configuration'}
+          {editing
+            ? t('intentInitialConfiguration.saveVersion')
+            : t('intentInitialConfiguration.useThisConfiguration')}
         </Button>
         {onCancel && (
           <Button variant="outline" disabled={saving} onClick={onCancel}>
-            Cancel
+            {t('common.cancel')}
           </Button>
         )}
       </div>

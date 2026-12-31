@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Shared number formatting for the UI. One implementation per concept so the
 // same value reads identically on every screen (usage cards, audit, compose).
 
@@ -73,10 +74,15 @@ export function formatUsageBreakdown(tokens: UsageTokens): { parts: UsagePart[] 
   const hasCache = cachedInput > 0;
   const uncachedInput = known(input) ? Math.max(0, input - cachedInput) : input;
   const candidates: [UsagePartKey, string, number | null | undefined, boolean][] = [
-    ['input', hasCache ? 'Uncached input' : 'Input', uncachedInput, true],
-    ['output', 'Output', output, true],
-    ['cacheRead', 'Cache reads', cacheRead, false],
-    ['cacheWrite', 'Cache writes', cacheWrite, false],
+    [
+      'input',
+      hasCache ? uiI18n.t('format.uncachedInput') : uiI18n.t('format.input'),
+      uncachedInput,
+      true,
+    ],
+    ['output', uiI18n.t('usageMetrics.output'), output, true],
+    ['cacheRead', uiI18n.t('format.cacheReads'), cacheRead, false],
+    ['cacheWrite', uiI18n.t('format.cacheWrites'), cacheWrite, false],
   ];
   const parts: UsagePart[] = [];
   for (const [key, label, value, showZero] of candidates) {
@@ -85,7 +91,12 @@ export function formatUsageBreakdown(tokens: UsageTokens): { parts: UsagePart[] 
   }
   const total = totalTokens(tokens);
   if (total !== null && parts.filter((part) => part.value !== 0).length >= 2) {
-    parts.push({ key: 'total', label: 'Total', value: total, text: formatTokens(total) });
+    parts.push({
+      key: 'total',
+      label: uiI18n.t('format.total'),
+      value: total,
+      text: formatTokens(total),
+    });
   }
   return { parts };
 }

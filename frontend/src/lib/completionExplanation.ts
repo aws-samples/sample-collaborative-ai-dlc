@@ -1,26 +1,52 @@
+import { uiI18n } from '@/lib/i18n';
 const explanations: Record<string, string> = {
-  unit_plan_missing: 'The list of planned units is missing.',
-  legacy_workflow_unpinned:
-    'This run didn’t record which steps were required, so some work can’t be verified.',
-  pinned_plan_read_failed: 'The saved workflow could not be loaded.',
-  pinned_plan_unverified: 'The saved workflow could not be verified.',
-  completion_read_limit: 'Only part of the run history was available.',
-  completion_read_failed: 'The run history could not be loaded.',
-  expected_sections_unknown: 'The run history doesn’t identify the planned sections.',
-  legacy_section_mapping_unknown:
-    'The run history doesn’t identify which section each unit belonged to.',
-  repository_evidence_missing:
-    'The run history doesn’t show whether the changes reached every repository.',
-  repository_evidence_invalid: 'The saved repository results could not be verified.',
-  repository_integration_incomplete: 'Some repository changes still need to be integrated.',
-  unit_row_missing: 'The planned unit has no saved result.',
-  unit_state_missing: 'The unit has no saved status.',
-  legacy_skip_scope_unknown: 'The run history doesn’t identify which units were skipped.',
+  get unit_plan_missing() {
+    return uiI18n.t('completionExplanation.theListOfPlannedUnitsIsMissing');
+  },
+  get legacy_workflow_unpinned() {
+    return uiI18n.t('completionExplanation.thisRunDidnTRecordWhichSteps');
+  },
+  get pinned_plan_read_failed() {
+    return uiI18n.t('completionExplanation.theSavedWorkflowCouldNotBeLoaded');
+  },
+  get pinned_plan_unverified() {
+    return uiI18n.t('completionExplanation.theSavedWorkflowCouldNotBeVerified');
+  },
+  get completion_read_limit() {
+    return uiI18n.t('completionExplanation.onlyPartOfTheRunHistoryWas');
+  },
+  get completion_read_failed() {
+    return uiI18n.t('completionExplanation.theRunHistoryCouldNotBeLoaded');
+  },
+  get expected_sections_unknown() {
+    return uiI18n.t('completionExplanation.theRunHistoryDoesnTIdentifyThe');
+  },
+  get legacy_section_mapping_unknown() {
+    return uiI18n.t('completionExplanation.theRunHistoryDoesnTIdentifyWhich');
+  },
+  get repository_evidence_missing() {
+    return uiI18n.t('completionExplanation.theRunHistoryDoesnTShowWhether');
+  },
+  get repository_evidence_invalid() {
+    return uiI18n.t('completionExplanation.theSavedRepositoryResultsCouldNotBe');
+  },
+  get repository_integration_incomplete() {
+    return uiI18n.t('completionExplanation.someRepositoryChangesStillNeedToBe');
+  },
+  get unit_row_missing() {
+    return uiI18n.t('completionExplanation.thePlannedUnitHasNoSavedResult');
+  },
+  get unit_state_missing() {
+    return uiI18n.t('completionExplanation.theUnitHasNoSavedStatus');
+  },
+  get legacy_skip_scope_unknown() {
+    return uiI18n.t('completionExplanation.theRunHistoryDoesnTIdentifyWhich2');
+  },
 };
 
 export function completionExplanation(reason?: string | null) {
   return (
     (reason && explanations[reason]) ||
-    'The run history doesn’t show whether all planned work was finished.'
+    uiI18n.t('completionExplanation.theRunHistoryDoesnTShowWhether2')
   );
 }

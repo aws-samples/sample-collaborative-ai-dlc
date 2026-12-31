@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 
 // Stage timing helpers shared by the stage list, the activity sidebar and the
@@ -19,15 +20,15 @@ export function formatDuration(
 }
 
 function formatSeconds(s: number): string {
-  if (s < 60) return `${s}s`;
+  if (s < 60) return uiI18n.t('agentStreamPanel.sS', { s });
   const days = Math.floor(s / 86_400);
   if (days > 0) {
     const hours = Math.floor((s % 86_400) / 3_600);
-    return `${days}d ${hours}h`;
+    return uiI18n.t('duration.daysHours', { days, hours });
   }
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
+  if (m < 60) return uiI18n.t('agentStreamPanel.mMRemS', { m, rem: s % 60 });
+  return uiI18n.t('duration.hoursMinutes', { hours: Math.floor(m / 60), minutes: m % 60 });
 }
 
 // Total vs. agent-active duration for a stage. Total is the wall clock from

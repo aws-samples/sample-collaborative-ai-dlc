@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Project Settings — tabbed settings page for a v2 project, sharing the
 // Platform Admin design language (SettingsCard shells, status pills, icon
 // tabs, URL-synced ?tab=). Each tab is a self-contained component under
@@ -47,9 +49,15 @@ const isTabId = (value: string | null): value is TabId =>
   value !== null && (TAB_IDS as readonly string[]).includes(value);
 
 const ROLE_LABELS: Record<string, string> = {
-  owner: 'Owner',
-  member: 'Member',
-  viewer: 'Viewer',
+  get owner() {
+    return uiI18n.t('settings.owner');
+  },
+  get member() {
+    return uiI18n.t('settings.member');
+  },
+  get viewer() {
+    return uiI18n.t('settings.viewer');
+  },
 };
 
 interface SettingsCacheEntry {
@@ -65,6 +73,7 @@ export function clearSettingsCacheForTests() {
 }
 
 export default function ProjectSettings() {
+  const { t } = useTranslation();
   const { canManage } = useSpacePermissions();
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
@@ -101,7 +110,7 @@ export default function ProjectSettings() {
       setProject(proj);
       settingsCache.set(projectId, { data: proj, fetchedAt: Date.now() });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load space');
+      setError(err instanceof Error ? err.message : uiI18n.t('settings.loadError'));
     } finally {
       setLoading(false);
     }
@@ -132,7 +141,7 @@ export default function ProjectSettings() {
   const userRole = project?.userRole;
   const canEdit = canManage ?? userRole === 'owner';
 
-  if (!projectId) return <div className="p-6">Space not found</div>;
+  if (!projectId) return <div className="p-6">{t('space.notFound')}</div>;
 
   return (
     <div className="relative h-full overflow-y-auto">
@@ -146,17 +155,15 @@ export default function ProjectSettings() {
             onClick={() => navigate(`/space/${projectId}`)}
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Space
+            {t('settings.back')}
           </Button>
           <div className="h-5 w-px bg-border" />
           <div className="min-w-0">
             <h1 className="truncate text-xl font-bold tracking-tight">
-              {project?.name ?? 'Space Settings'}
+              {project?.name ?? t('settings.space')}
             </h1>
             {!canEdit && (
-              <p className="mt-0.5 text-sm text-muted-foreground">
-                Only Space Owners can modify settings.
-              </p>
+              <p className="mt-0.5 text-sm text-muted-foreground">{t('settings.ownerOnly')}</p>
             )}
           </div>
           {userRole && (
@@ -185,25 +192,25 @@ export default function ProjectSettings() {
           <Tabs value={activeTab} onValueChange={selectTab}>
             <TabsList className="h-10 max-w-full gap-1 overflow-x-auto bg-muted/60 p-1">
               <TabsTrigger value="general" className="gap-1.5 px-3.5">
-                <Settings2 className="h-3.5 w-3.5" /> General
+                <Settings2 className="h-3.5 w-3.5" /> {t('settings.general')}
               </TabsTrigger>
               <TabsTrigger value="members" className="gap-1.5 px-3.5">
-                <Users className="h-3.5 w-3.5" /> Members
+                <Users className="h-3.5 w-3.5" /> {t('settings.members')}
               </TabsTrigger>
               <TabsTrigger value="agent" className="gap-1.5 px-3.5">
-                <Bot className="h-3.5 w-3.5" /> Agent
+                <Bot className="h-3.5 w-3.5" /> {t('settings.agent')}
               </TabsTrigger>
               <TabsTrigger value="environment" className="gap-1.5 px-3.5">
-                <Boxes className="h-3.5 w-3.5" /> Environment
+                <Boxes className="h-3.5 w-3.5" /> {t('wizard.environment')}
               </TabsTrigger>
               <TabsTrigger value="source-control" className="gap-1.5 px-3.5">
-                <GitBranch className="h-3.5 w-3.5" /> Source Control
+                <GitBranch className="h-3.5 w-3.5" /> {t('settings.source')}
               </TabsTrigger>
               <TabsTrigger value="trackers" className="gap-1.5 px-3.5">
-                <ClipboardList className="h-3.5 w-3.5" /> Trackers
+                <ClipboardList className="h-3.5 w-3.5" /> {t('settings.trackers')}
               </TabsTrigger>
               <TabsTrigger value="notifications" className="gap-1.5 px-3.5">
-                <Bell className="h-3.5 w-3.5" /> Notifications
+                <Bell className="h-3.5 w-3.5" /> {t('navigation.notifications')}
               </TabsTrigger>
             </TabsList>
 

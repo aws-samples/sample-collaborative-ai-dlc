@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { api, ApiError } from './api';
 import type { AgentCli } from './projects';
 
@@ -310,7 +311,7 @@ export const discussionsService = {
   ) => {
     if (scope.kind !== 'intent') {
       return Promise.reject(
-        new Error('Discussion assist is only available for v2 intent discussions'),
+        new Error(uiI18n.t('discussions.discussionAssistIsOnlyAvailableForV2')),
       );
     }
     return api.post<{ requestId: string; message: DiscussionMessage }>(

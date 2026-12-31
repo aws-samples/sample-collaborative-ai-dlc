@@ -1,6 +1,7 @@
 // Platform Admin → Notifications → Microsoft Teams: the credentials of the
 // single-tenant bot the platform sends with. The server stores them only once
 // Microsoft Entra ID accepted them, and never returns the client secret.
+import { uiI18n } from '@/lib/i18n';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -47,9 +48,25 @@ import {
 const EMPTY_CREDENTIALS: TeamsBotCredentials = { tenantId: '', clientId: '', clientSecret: '' };
 
 const CREDENTIAL_FIELDS: { key: keyof TeamsBotCredentials; label: string; secret?: boolean }[] = [
-  { key: 'tenantId', label: 'Directory (tenant) ID' },
-  { key: 'clientId', label: 'App (client) ID' },
-  { key: 'clientSecret', label: 'Client secret', secret: true },
+  {
+    key: 'tenantId',
+    get label() {
+      return uiI18n.t('teamsNotificationsCard.directoryTenantId');
+    },
+  },
+  {
+    key: 'clientId',
+    get label() {
+      return uiI18n.t('teamsNotificationsCard.appClientId');
+    },
+  },
+  {
+    key: 'clientSecret',
+    get label() {
+      return uiI18n.t('teamsNotificationsCard.clientSecret');
+    },
+    secret: true,
+  },
 ];
 
 const STATUS: Record<NotificationChannelState, ConfigStatusKey> = {
@@ -77,26 +94,29 @@ export function TeamsNotificationsCard() {
       }
       title="Microsoft Teams"
       badge={data && <ConfigStatusBadge status={STATUS[data.state]} />}
-      description="Microsoft Teams bot used for notifications."
+      description={uiI18n.t('teamsNotificationsCard.botUsedForNotifications')}
     >
       {query.isPending ? (
-        <Skeleton className="h-28 w-full" label="Loading Microsoft Teams settings" />
+        <Skeleton
+          className="h-28 w-full"
+          label={uiI18n.t('teamsNotificationsCard.loadingSettings')}
+        />
       ) : !data ? (
         <div className="space-y-3">
           <p role="alert" className="text-xs text-destructive">
-            Couldn&apos;t load Microsoft Teams settings.
+            {uiI18n.t('teamsNotificationsCard.couldNotLoad')}
           </p>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
-            Try again
+            {uiI18n.t('notifications.tryAgain')}
           </Button>
         </div>
       ) : (
         <div className="space-y-4">
           {query.isError && (
             <p role="alert" className="text-xs text-destructive">
-              Couldn&apos;t refresh Microsoft Teams settings.{' '}
+              {uiI18n.t('teamsNotificationsCard.couldNotRefresh')}{' '}
               <button className="underline" onClick={() => void query.refetch()}>
-                Try again
+                {uiI18n.t('notifications.tryAgain')}
               </button>
             </p>
           )}
@@ -124,7 +144,9 @@ function TeamsSettings({ data, isStale }: { data: TeamsNotificationSettings; isS
       setMessage(await work());
       if (action === 'save') setSaveResult('saved');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update Microsoft Teams settings.');
+      setError(
+        err instanceof Error ? err.message : uiI18n.t('teamsNotificationsCard.couldNotUpdate'),
+      );
       if (action === 'save') setSaveResult('error');
     } finally {
       setBusy(null);
@@ -135,17 +157,17 @@ function TeamsSettings({ data, isStale }: { data: TeamsNotificationSettings; isS
     run('save', async () => {
       await service.saveApp(data.revision, trimmed(credentials));
       setEditing(false);
-      return 'Microsoft Teams is connected.';
+      return uiI18n.t('teamsNotificationsCard.connected');
     });
   const check = () =>
     run('check', async () => {
       const checked = await service.check(data.revision);
-      return checked.issue ? null : 'Microsoft Teams connection is working.';
+      return checked.issue ? null : uiI18n.t('teamsNotificationsCard.connectionWorking');
     });
   const disconnect = () =>
     run('disconnect', async () => {
       await service.disconnect(data.revision);
-      return 'Microsoft Teams disconnected';
+      return uiI18n.t('teamsNotificationsCard.disconnected');
     });
 
   const isFormShown = editing || !data.appConfigured;
@@ -241,7 +263,7 @@ function CredentialsForm({
       </div>
       <div className="flex items-center gap-2">
         <SaveStatusButton
-          label="Save and connect"
+          label={uiI18n.t('teamsNotificationsCard.saveAndConnect')}
           saving={saving}
           result={saveResult}
           disabled={disabled || !isComplete}
@@ -250,7 +272,7 @@ function CredentialsForm({
         />
         {canCancel && (
           <Button variant="ghost" size="sm" disabled={saving} onClick={onCancel}>
-            Cancel
+            {uiI18n.t('common.cancel')}
           </Button>
         )}
       </div>
@@ -270,15 +292,15 @@ function StoredCredentials({
   return (
     <div className="space-y-2">
       <dl className="grid gap-1 text-sm sm:grid-cols-[max-content_1fr] sm:gap-x-3">
-        <dt className="text-muted-foreground">Tenant ID</dt>
+        <dt className="text-muted-foreground">{uiI18n.t('teamsNotificationsCard.tenantId')}</dt>
         <dd className="font-mono text-xs break-all">{data.tenantId}</dd>
-        <dt className="text-muted-foreground">App ID</dt>
+        <dt className="text-muted-foreground">{uiI18n.t('teamsNotificationsCard.appId')}</dt>
         <dd className="font-mono text-xs break-all">{data.clientId}</dd>
       </dl>
       <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 py-2.5">
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <ShieldCheck className="h-3.5 w-3.5 text-agent-success" />
-          Client secret stored securely
+          {uiI18n.t('teamsNotificationsCard.clientSecretStoredSecurely')}
         </p>
         <Button
           variant="ghost"
@@ -287,7 +309,7 @@ function StoredCredentials({
           onClick={onRotate}
           className="h-7 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
         >
-          <RefreshCw className="h-3 w-3" /> Replace credentials
+          <RefreshCw className="h-3 w-3" /> {uiI18n.t('teamsNotificationsCard.replaceCredentials')}
         </Button>
       </div>
     </div>
@@ -303,7 +325,7 @@ function SuccessMessage({ message, onDismiss }: { message: string; onDismiss: ()
           variant="ghost"
           size="icon"
           className="-my-1 h-7 w-7"
-          aria-label="Dismiss message"
+          aria-label={uiI18n.t('slackNotificationsCard.dismissMessage')}
           onClick={onDismiss}
         >
           <X aria-hidden="true" />
@@ -332,27 +354,32 @@ function ConnectionActions({
     <div className="flex flex-wrap gap-2">
       <Button variant="outline" size="sm" disabled={disabled} onClick={onCheck} loading={checking}>
         {isConnected ? <CheckCircle2 aria-hidden="true" /> : <PlugZap aria-hidden="true" />}
-        {isConnected ? 'Check connection' : 'Connect'}
+        {isConnected
+          ? uiI18n.t('slackNotificationsCard.checkConnection')
+          : uiI18n.t('jiraCallback.connect')}
       </Button>
       {isConnected && (
         <AlertDialog>
           <AlertDialogTrigger asChild>
             <Button variant="outline" size="sm" disabled={disabled}>
               <Unplug aria-hidden="true" />
-              Disconnect
+              {uiI18n.t('git.disconnect')}
             </Button>
           </AlertDialogTrigger>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Disconnect Microsoft Teams?</AlertDialogTitle>
+              <AlertDialogTitle>
+                {uiI18n.t('teamsNotificationsCard.disconnectMicrosoftTeams')}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                Microsoft Teams stops being available for notifications. The bot credentials are
-                kept, so you can connect again.
+                {uiI18n.t('teamsNotificationsCard.disconnectDescription')}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={onDisconnect}>Disconnect</AlertDialogAction>
+              <AlertDialogCancel>{uiI18n.t('common.cancel')}</AlertDialogCancel>
+              <AlertDialogAction onClick={onDisconnect}>
+                {uiI18n.t('git.disconnect')}
+              </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
@@ -374,17 +401,19 @@ function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null 
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
       >
-        Register a bot with Azure <ExternalLink className="h-3 w-3" />
+        {uiI18n.t('teamsNotificationsCard.registerBotWithAzure')}{' '}
+        <ExternalLink className="h-3 w-3" />
       </a>
       <ol className="list-decimal list-inside space-y-1 leading-relaxed">
         <li>
-          In Microsoft Entra ID, register an app for the bot alone with{' '}
-          <strong>Single tenant only</strong>, and create a client secret under Certificates &amp;
-          secrets.
+          {uiI18n.t('teamsNotificationsCard.guideRegisterAppBefore')}{' '}
+          <strong>{uiI18n.t('teamsNotificationsCard.singleTenantOnly')}</strong>
+          {uiI18n.t('teamsNotificationsCard.guideRegisterAppAfter')}
         </li>
         <li>
-          Create an Azure Bot resource with the type <strong>Single Tenant</strong> that uses this
-          app registration. Under Channels, add Microsoft Teams.
+          {uiI18n.t('teamsNotificationsCard.guideCreateBotBefore')}{' '}
+          <strong>{uiI18n.t('teamsNotificationsCard.singleTenant')}</strong>{' '}
+          {uiI18n.t('teamsNotificationsCard.guideCreateBotAfter')}
         </li>
         <li>
           <a
@@ -393,30 +422,37 @@ function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null 
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
           >
-            Create and install the Teams app of the bot <ExternalLink className="h-3 w-3" />
+            {uiI18n.t('teamsNotificationsCard.createAndInstallTeamsApp')}{' '}
+            <ExternalLink className="h-3 w-3" />
           </a>
-          : Teams accepts the bot&apos;s messages only where this app is installed.
+          {uiI18n.t('teamsNotificationsCard.teamsAcceptsMessages')}
         </li>
         <li>
-          Copy the Directory (tenant) ID and the Application (client) ID from the Overview of the
-          app registration, and the <strong>Value</strong> of the secret (not its Secret ID), then
-          save them above.
+          {uiI18n.t('teamsNotificationsCard.guideCopyIdsBefore')}{' '}
+          <strong>{uiI18n.t('teamsNotificationsCard.secretValue')}</strong>{' '}
+          {uiI18n.t('teamsNotificationsCard.guideCopyIdsAfter')}
         </li>
         {accountRedirectUri && (
           <li>
-            So that people can connect their Microsoft account, open Authentication in the same app
-            registration, add the <strong>Web</strong> platform and add the redirect URI below.
+            {uiI18n.t('teamsNotificationsCard.guideRedirectBefore')}{' '}
+            <strong>{uiI18n.t('teamsNotificationsCard.webPlatform')}</strong>{' '}
+            {uiI18n.t('teamsNotificationsCard.guideRedirectAfter')}
           </li>
         )}
       </ol>
       {accountRedirectUri && (
         <div className="space-y-1">
-          <p className="font-medium text-foreground">Account redirect URI</p>
+          <p className="font-medium text-foreground">
+            {uiI18n.t('teamsNotificationsCard.accountRedirectUri')}
+          </p>
           <div className="flex items-center gap-1 rounded-md border bg-background px-2 py-1.5">
             <code className="min-w-0 flex-1 break-all font-mono text-[11px]">
               {accountRedirectUri}
             </code>
-            <CopyButton label="Account redirect URI" text={accountRedirectUri} />
+            <CopyButton
+              label={uiI18n.t('teamsNotificationsCard.accountRedirectUri')}
+              text={accountRedirectUri}
+            />
           </div>
         </div>
       )}

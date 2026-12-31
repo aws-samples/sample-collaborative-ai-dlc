@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { GitMerge } from 'lucide-react';
 import { agentsService, type AgentSettings } from '@/services/agents';
@@ -15,6 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 type PlatformLaneSyncPolicy = NonNullable<AgentSettings['laneSyncPolicy']>;
 
 export function LaneSyncPolicyCard() {
+  const { t } = useTranslation();
   const [saved, setSaved] = useState<PlatformLaneSyncPolicy>('none');
   const [value, setValue] = useState<PlatformLaneSyncPolicy>('none');
   const [loading, setLoading] = useState(true);
@@ -30,7 +33,11 @@ export function LaneSyncPolicyCard() {
         setSaved(policy);
         setValue(policy);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load setting'))
+      .catch((err) =>
+        setError(
+          err instanceof Error ? err.message : uiI18n.t('laneSyncPolicyCard.failedToLoadSetting'),
+        ),
+      )
       .finally(() => setLoading(false));
   }, []);
 
@@ -44,7 +51,7 @@ export function LaneSyncPolicyCard() {
       setResult('saved');
     } catch (err) {
       setResult('error');
-      setError(err instanceof Error ? err.message : 'Failed to save setting');
+      setError(err instanceof Error ? err.message : t('laneSyncPolicyCard.failedToSaveSetting'));
     } finally {
       setSaving(false);
     }
@@ -53,8 +60,8 @@ export function LaneSyncPolicyCard() {
   return (
     <SettingsCard
       icon={<GitMerge />}
-      title="Lane sync"
-      description="Whether a unit lane takes the intent branch's latest changes before each stage, for spaces that inherit the platform setting."
+      title={t('settings.sync')}
+      description={t('laneSyncPolicyCard.whetherAUnitLaneTakesTheIntent')}
     >
       {loading ? (
         <Skeleton className="h-9 w-full" />
@@ -65,19 +72,22 @@ export function LaneSyncPolicyCard() {
             onValueChange={(next) => setValue(next as PlatformLaneSyncPolicy)}
             disabled={saving}
           >
-            <SelectTrigger aria-label="Platform lane sync" className="h-9 text-sm">
+            <SelectTrigger
+              aria-label={t('laneSyncPolicyCard.platformLaneSync')}
+              className="h-9 text-sm"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="none">At merge-back only</SelectItem>
-              <SelectItem value="before-stage">Before each stage</SelectItem>
+              <SelectItem value="none">{t('settings.mergeOnly')}</SelectItem>
+              <SelectItem value="before-stage">{t('settings.eachStage')}</SelectItem>
             </SelectContent>
           </Select>
           <SaveStatusButton
             onClick={save}
             disabled={value === saved}
             saving={saving}
-            label="Save default"
+            label={t('laneSyncPolicyCard.saveDefault')}
             result={result}
             errorMessage={error}
           />

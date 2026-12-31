@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -71,6 +72,7 @@ function ProviderBindingControl({
   onConfirmedChange: (value: boolean) => void;
   beforeConnect: () => void;
 }) {
+  const { t } = useTranslation();
   const { status, loading, error, refresh } = useGitProviderStatus(provider, instance);
   const oauth = authType.endsWith('-oauth');
   // CodeCommit binds to the one platform connection; there is nothing per-user
@@ -100,12 +102,16 @@ function ProviderBindingControl({
         </Select>
         {oauth && !loading && (
           <Badge variant={status?.connected ? 'secondary' : 'outline'} className="text-[10px]">
-            {status?.connected ? 'Identity connected' : 'Connection required'}
+            {status?.connected
+              ? t('sourceControlBindingSection.identityConnected')
+              : t('sourceControlBindingSection.connectionRequired')}
           </Badge>
         )}
         {codecommit && !loading && (
           <Badge variant={status?.connected ? 'secondary' : 'outline'} className="text-[10px]">
-            {status?.connected ? 'Platform connection ready' : 'Not configured'}
+            {status?.connected
+              ? t('sourceControlBindingSection.platformConnectionReady')
+              : t('status.missing')}
           </Badge>
         )}
       </div>
@@ -113,8 +119,8 @@ function ProviderBindingControl({
       {codecommit && (
         <p className="ml-0 text-xs text-muted-foreground sm:ml-[4.5rem]">
           {status?.connected
-            ? 'Repositories are reached through the CodeCommit connection set by your platform admin. Rebind to re-verify.'
-            : 'CodeCommit is not set up yet. Ask a platform admin to configure it in Platform Admin › Source Control.'}
+            ? t('sourceControlBindingSection.repositoriesAreReachedThroughTheCodeCommitConnection')
+            : t('sourceControlBindingSection.codecommitIsNotSetUpYetAsk')}
         </p>
       )}
 
@@ -141,7 +147,8 @@ function ProviderBindingControl({
               disabled={disabled}
               className="mt-0.5 h-4 w-4"
             />
-            Delegate my connected identity to all {instance ?? provider} repositories in this space.
+            {t('sourceControlBindingSection.delegateMyConnectedIdentityToAll')}{' '}
+            {instance ?? provider} {t('sourceControlBindingSection.repositoriesInThisSpace')}
           </label>
         </div>
       )}
@@ -150,6 +157,7 @@ function ProviderBindingControl({
 }
 
 export function SourceControlBindingSection({ project, canEdit, onStatusChange }: Props) {
+  const { t } = useTranslation();
   const [status, setStatus] = useState<ProjectSourceControlStatus | null>(null);
   const [authTypes, setAuthTypes] = useState<Partial<Record<GitProvider, SourceControlAuthType>>>(
     {},
@@ -186,7 +194,11 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
         return updated;
       });
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load source control');
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : t('sourceControlBindingSection.failedToLoadSourceControl'),
+      );
     } finally {
       setLoading(false);
     }
@@ -204,7 +216,11 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       const authType = authTypes[provider];
       if (!authType) return;
       if (authType.endsWith('-oauth') && !confirmed[key]) {
-        setError(`Confirm ${instance ?? provider} OAuth delegation before binding.`);
+        setError(
+          t('sourceControlBindingSection.confirmValueOAuthDelegationBeforeBinding', {
+            value: instance ?? provider,
+          }),
+        );
         return;
       }
       // codecommit-role binds to the one platform connection: no per-user role,
@@ -221,7 +237,11 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       setStatus(next);
       onStatusChange?.(next);
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Failed to bind source control');
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : t('sourceControlBindingSection.failedToBindSourceControl'),
+      );
     } finally {
       setSaving(false);
     }
@@ -234,7 +254,11 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       await sourceControlService.unbind(project.id);
       await load();
     } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : 'Failed to remove bindings');
+      setError(
+        deleteError instanceof Error
+          ? deleteError.message
+          : t('sourceControlBindingSection.failedToRemoveBindings'),
+      );
     } finally {
       setSaving(false);
     }
@@ -245,29 +269,29 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
   return (
     <SettingsCard
       icon={<ShieldCheck />}
-      title="Project source control"
+      title={t('sourceControlBindingSection.projectSourceControl')}
       badge={
         <Badge variant={ready ? 'secondary' : 'destructive'} className="text-[10px]">
-          {ready ? 'Ready' : 'Setup required'}
+          {ready ? t('status.ready') : t('sourceControlBindingSection.setupRequired')}
         </Badge>
       }
-      description="Authentication delegated to this space for repository automation."
+      description={t('sourceControlBindingSection.authenticationDelegatedToThisSpaceForRepository')}
     >
       {loading ? (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking bindings...
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />{' '}
+          {t('sourceControlBindingSection.checkingBindings')}
         </p>
       ) : connections.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          This space has no repositories and does not require a source-control binding.
+          {t('sourceControlBindingSection.thisSpaceHasNoRepositoriesAndDoes')}
         </p>
       ) : (
         <div className="space-y-4">
           {!ready && (
             <p className="flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Source control setup required. Starts remain blocked until every repository is
-              verified.
+              {t('sourceControlBindingSection.sourceControlSetupRequiredStartsRemainBlocked')}
             </p>
           )}
 
@@ -287,13 +311,15 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                   {repoDisplayName(repository.provider, repository.repo)}
                 </span>
                 <Badge variant="outline" className="text-[10px]">
-                  {repository.authType ? authLabel(repository.authType) : 'Unbound'}
+                  {repository.authType
+                    ? authLabel(repository.authType)
+                    : t('sourceControlBindingSection.unbound')}
                 </Badge>
                 {/* Capabilities are what the last verification proved; an
                     invalidated binding no longer has them. */}
                 {repository.status === 'active' && repository.capabilities.repositoryWrite && (
                   <Badge variant="secondary" className="text-[10px]">
-                    Write verified
+                    {t('sourceControlBindingSection.writeVerified')}
                   </Badge>
                 )}
                 {repository.status === 'active' &&
@@ -301,8 +327,7 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                   repository.capabilities.workflows !== 'write' && (
                     <span className="flex w-full items-start gap-1.5 pl-5 text-[11px] text-amber-700 dark:text-amber-300">
                       <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
-                      The GitHub App installation does not grant Workflows read &amp; write — the
-                      agent cannot create or modify files under .github/workflows/.
+                      {t('sourceControlBindingSection.theGitHubAppInstallationDoesNotGrant')}
                     </span>
                   )}
                 {/* CodeCommit is one platform connection: the row shows the
@@ -363,12 +388,14 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                   ) : (
                     <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                   )}
-                  {ready ? 'Rebind and verify' : 'Bind and verify'}
+                  {ready
+                    ? t('sourceControlBindingSection.rebindAndVerify')
+                    : t('sourceControlBindingSection.bindAndVerify')}
                 </Button>
                 {status?.repositories.some((repository) => repository.authType) && (
                   <Button size="sm" variant="outline" onClick={unbind} disabled={saving}>
                     <Unplug className="mr-1.5 h-3.5 w-3.5" />
-                    Remove bindings
+                    {t('sourceControlBindingSection.removeBindings')}
                   </Button>
                 )}
               </div>

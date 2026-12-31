@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, Plus, RefreshCw, ShieldCheck, Unplug, X } from 'lucide-react';
@@ -27,6 +28,7 @@ import { querySessionOpen } from '@/lib/queryClient';
 import { slackNotificationSettingsService as service } from '@/services/notificationSettings';
 
 export function SlackNotificationsCard() {
+  const { t } = useTranslation();
   const query = useQuery({ ...slackNotificationSettingsQuery(), enabled: querySessionOpen });
   const [editing, setEditing] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -46,7 +48,11 @@ export function SlackNotificationsCard() {
     try {
       await work();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update Slack settings.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('slackNotificationsCard.couldNotUpdateSlackSettings'),
+      );
       if (action === 'save') setResult('error');
     } finally {
       setBusy(null);
@@ -66,26 +72,29 @@ export function SlackNotificationsCard() {
           />
         )
       }
-      description="Slack app used for notifications."
+      description={t('slackNotificationsCard.slackAppUsedForNotifications')}
     >
       {query.isPending ? (
-        <Skeleton className="h-28 w-full" label="Loading Slack settings" />
+        <Skeleton
+          className="h-28 w-full"
+          label={t('slackNotificationsCard.loadingSlackSettings')}
+        />
       ) : !data ? (
         <div className="space-y-3">
           <p role="alert" className="text-xs text-destructive">
-            Couldn&apos;t load Slack settings.
+            {t('slackNotificationsCard.couldnTLoadSlackSettings')}
           </p>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
-            Try again
+            {t('notifications.tryAgain')}
           </Button>
         </div>
       ) : (
         <div className="space-y-4">
           {query.isError && (
             <p role="alert" className="text-xs text-destructive">
-              Couldn&apos;t refresh Slack settings.{' '}
+              {t('slackNotificationsCard.couldnTRefreshSlackSettings')}{' '}
               <button className="underline" onClick={() => void query.refetch()}>
-                Try again
+                {t('notifications.tryAgain')}
               </button>
             </p>
           )}
@@ -94,7 +103,7 @@ export function SlackNotificationsCard() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="slack-client-id" className="text-xs">
-                    Client ID
+                    {t('oAuthAppConfigForm.clientID')}
                   </Label>
                   <Input
                     id="slack-client-id"
@@ -102,12 +111,16 @@ export function SlackNotificationsCard() {
                     className="font-mono text-sm h-9"
                     value={clientId}
                     onChange={(event) => setClientId(event.target.value)}
-                    placeholder={data.appConfigured ? 'New Client ID' : 'Paste from your OAuth app'}
+                    placeholder={
+                      data.appConfigured
+                        ? t('oAuthAppConfigForm.newClientID')
+                        : t('oAuthAppConfigForm.pasteFromYourOAuthApp')
+                    }
                   />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="slack-client-secret" className="text-xs">
-                    Client Secret
+                    {t('oAuthAppConfigForm.clientSecret')}
                   </Label>
                   <Input
                     id="slack-client-secret"
@@ -117,14 +130,16 @@ export function SlackNotificationsCard() {
                     value={clientSecret}
                     onChange={(event) => setClientSecret(event.target.value)}
                     placeholder={
-                      data.appConfigured ? 'New Client Secret' : 'Paste from your OAuth app'
+                      data.appConfigured
+                        ? t('oAuthAppConfigForm.newClientSecret')
+                        : t('oAuthAppConfigForm.pasteFromYourOAuthApp')
                     }
                   />
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <SaveStatusButton
-                  label="Save credentials"
+                  label={t('keys.save')}
                   saving={busy === 'save'}
                   result={result}
                   disabled={
@@ -159,7 +174,7 @@ export function SlackNotificationsCard() {
                       setError(null);
                     }}
                   >
-                    Cancel
+                    {t('common.cancel')}
                   </Button>
                 )}
               </div>
@@ -172,7 +187,9 @@ export function SlackNotificationsCard() {
                 ) : (
                   <ShieldCheck className="h-3.5 w-3.5 text-agent-success" />
                 )}
-                {message === 'Credentials updated' ? message : 'Credentials stored securely'}
+                {message === 'Credentials updated'
+                  ? t('oAuthAppConfigForm.credentialsUpdated')
+                  : t('oAuthAppConfigForm.credentialsStoredSecurely')}
               </p>
               <Button
                 variant="ghost"
@@ -185,13 +202,14 @@ export function SlackNotificationsCard() {
                 }}
                 className="h-7 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
               >
-                <RefreshCw className="h-3 w-3" /> Rotate
+                <RefreshCw className="h-3 w-3" /> {t('keys.rotate')}
               </Button>
             </div>
           )}
           {data.workspace && (
             <p className="text-sm">
-              Workspace: <span className="font-medium">{data.workspace.name}</span>
+              {t('slackNotificationsCard.workspace')}{' '}
+              <span className="font-medium">{data.workspace.name}</span>
             </p>
           )}
           {data.issue && (
@@ -212,7 +230,7 @@ export function SlackNotificationsCard() {
                   variant="ghost"
                   size="icon"
                   className="-my-1 h-7 w-7"
-                  aria-label="Dismiss message"
+                  aria-label={t('slackNotificationsCard.dismissMessage')}
                   onClick={() => setMessage(null)}
                 >
                   <X aria-hidden="true" />
@@ -236,7 +254,7 @@ export function SlackNotificationsCard() {
                 }
               >
                 {data.workspace ? <RefreshCw aria-hidden="true" /> : <Plus aria-hidden="true" />}
-                {data.workspace ? 'Reconnect' : 'Add to Slack'}
+                {data.workspace ? t('jira.retry') : t('slackNotificationsCard.addToSlack')}
               </Button>
               {data.workspace && (
                 <>
@@ -247,13 +265,14 @@ export function SlackNotificationsCard() {
                     onClick={() =>
                       void run('check', async () => {
                         const checked = await service.check(data.revision);
-                        if (!checked.issue) setMessage('Slack connection is working.');
+                        if (!checked.issue)
+                          setMessage(t('slackNotificationsCard.slackConnectionIsWorking'));
                       })
                     }
                     loading={busy === 'check'}
                   >
                     <CheckCircle2 aria-hidden="true" />
-                    Check connection
+                    {t('slackNotificationsCard.checkConnection')}
                   </Button>
                   <AlertDialog>
                     <AlertDialogTrigger asChild>
@@ -263,28 +282,29 @@ export function SlackNotificationsCard() {
                         disabled={!!busy || query.isFetching || query.isError}
                       >
                         <Unplug aria-hidden="true" />
-                        Disconnect
+                        {t('git.disconnect')}
                       </Button>
                     </AlertDialogTrigger>
                     <AlertDialogContent>
                       <AlertDialogHeader>
-                        <AlertDialogTitle>Disconnect Slack?</AlertDialogTitle>
+                        <AlertDialogTitle>
+                          {t('slackNotificationsCard.disconnectSlack')}
+                        </AlertDialogTitle>
                         <AlertDialogDescription>
-                          Slack notifications will stop. Your app credentials and saved notification
-                          choices will be kept.
+                          {t('slackNotificationsCard.slackNotificationsWillStopYourAppCredentials')}
                         </AlertDialogDescription>
                       </AlertDialogHeader>
                       <AlertDialogFooter>
-                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
                         <AlertDialogAction
                           onClick={() =>
                             void run('disconnect', async () => {
                               await service.disconnect(data.revision);
-                              setMessage('Slack disconnected');
+                              setMessage(t('slackNotificationsCard.slackDisconnected'));
                             })
                           }
                         >
-                          Disconnect
+                          {t('git.disconnect')}
                         </AlertDialogAction>
                       </AlertDialogFooter>
                     </AlertDialogContent>
@@ -300,28 +320,31 @@ export function SlackNotificationsCard() {
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
             >
-              Open Slack app management <ExternalLink className="h-3 w-3" />
+              {t('slackNotificationsCard.openSlackAppManagement')}{' '}
+              <ExternalLink className="h-3 w-3" />
             </a>
             <ol className="list-decimal list-inside space-y-1 leading-relaxed">
+              <li>{t('slackNotificationsCard.createASlackAppChoosePickFeatures')}</li>
               <li>
-                Create a Slack app: choose Pick features, name it AI-DLC and select your workspace.
+                {t('slackNotificationsCard.underOAuthPermissionsAddTheBotScope')}{' '}
+                <code>chat:write</code>{' '}
+                {t('slackNotificationsCard.andTheCallbackURLsBelowPersonalAccount')}{' '}
+                <code>openid</code> {t('slackNotificationsCard.and')} <code>profile</code>{' '}
+                {t('slackNotificationsCard.separatelyWhenEachPersonSignsInWith')}
               </li>
-              <li>
-                Under OAuth &amp; Permissions, add the bot scope <code>chat:write</code> and the
-                callback URLs below. Personal account linking requests <code>openid</code> and{' '}
-                <code>profile</code> separately when each person signs in with Slack.
-              </li>
-              <li>
-                Copy the Client ID and Client Secret from Basic Information, then save them above.
-              </li>
-              <li>Click Add to Slack and approve access to your workspace.</li>
+              <li>{t('slackNotificationsCard.copyTheClientIDAndClientSecret')}</li>
+              <li>{t('slackNotificationsCard.clickAddToSlackAndApproveAccess')}</li>
             </ol>
             <div className="space-y-1">
-              <p className="font-medium text-foreground">Authorization callback URL</p>
+              <p className="font-medium text-foreground">
+                {t('oAuthAppConfigForm.authorizationCallbackURL')}
+              </p>
               <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
                 {data.redirectUri}
               </code>
-              <p className="font-medium text-foreground">Account linking callback URL</p>
+              <p className="font-medium text-foreground">
+                {t('slackNotificationsCard.accountLinkingCallbackURL')}
+              </p>
               <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
                 {data.redirectUri.replace('/slack/callback', '/slack/account/callback')}
               </code>

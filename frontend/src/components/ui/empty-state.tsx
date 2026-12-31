@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import { CircleAlert, RotateCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -104,6 +105,7 @@ export function ErrorState({
   headingLevel = 3,
   className,
 }: ErrorStateProps) {
+  const { t } = useTranslation();
   const isPage = size === 'page';
   const Heading = `h${headingLevel}` as const;
   return (
@@ -128,7 +130,7 @@ export function ErrorState({
           {onRetry ? (
             <Button type="button" variant="outline" size="sm" onClick={onRetry} loading={retrying}>
               <RotateCw aria-hidden="true" />
-              Retry
+              {t('common.retry')}
             </Button>
           ) : null}
           {secondaryAction}

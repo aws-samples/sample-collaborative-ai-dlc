@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { attachmentType, validateAttachmentFile } from '@/lib/attachment-policy';
 import { intentsService, type IntentAttachment } from '@/services/intents';
@@ -105,9 +106,12 @@ export function useGateAttachments(
           .map((entry) => entry.attachmentId),
       );
       const failureMessage = failed.length
-        ? `Could not upload: ${failed.map((file) => file.name).join(', ')}. Select those files again to retry.`
+        ? uiI18n.t('useGateAttachments.couldNotUploadValueSelectThoseFiles', {
+            value: failed.map((file) => file.name).join(', '),
+          })
         : null;
-      if (!expected.size) throw new Error(failureMessage ?? 'File upload failed');
+      if (!expected.size)
+        throw new Error(failureMessage ?? uiI18n.t('useGateAttachments.fileUploadFailed'));
       for (let attempt = 0; attempt < 60; attempt++) {
         signal.throwIfAborted();
         const result = await intentsService.gateAttachments(projectId, intentId, humanTaskId);
@@ -121,9 +125,7 @@ export function useGateAttachments(
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
-      throw new Error(
-        'Files are still processing. Reopen this question to check before submitting.',
-      );
+      throw new Error(uiI18n.t('useGateAttachments.filesAreStillProcessingReopenThisQuestion'));
     } catch (reason) {
       if (!signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {

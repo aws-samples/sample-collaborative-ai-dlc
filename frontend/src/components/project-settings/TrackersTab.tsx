@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Project Settings → Trackers tab: issue trackers wired to this project.
 // Manages the git-issues tracker matching the project's git provider
 // (github-issues / gitlab-issues), Jira Cloud connect + project binding, and
@@ -34,6 +36,7 @@ interface Props {
 }
 
 export function TrackersTab({ project, canEdit, reload }: Props) {
+  const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const resumeJiraBinding = searchParams.get('reconnectJiraBinding');
   const resumeJiraPicker = searchParams.get('addJiraProject') === '1' || !!resumeJiraBinding;
@@ -101,7 +104,11 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
       })
       .catch((err) => {
         if (!cancelled)
-          setError(err instanceof Error ? err.message : 'Failed to load Azure Boards projects');
+          setError(
+            err instanceof Error
+              ? err.message
+              : uiI18n.t('trackersTab.failedToLoadAzureBoardsProjects'),
+          );
       });
     return () => {
       cancelled = true;
@@ -153,7 +160,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
       await trackersService.addToProject(project.id, input);
       await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to enable tracker');
+      setError(err instanceof Error ? err.message : t('trackersTab.failedToEnableTracker'));
     } finally {
       setTogglingTracker(false);
     }
@@ -178,7 +185,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
     try {
       await startJiraAuthorization();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start Jira Cloud OAuth');
+      setError(err instanceof Error ? err.message : t('trackersTab.failedToStartJiraCloudOAuth'));
       setConnectingJira(false);
     }
   };
@@ -205,7 +212,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
       await trackersService.removeFromProject(project.id, binding.id);
       await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to remove tracker');
+      setError(err instanceof Error ? err.message : t('trackersTab.failedToRemoveTracker'));
     } finally {
       setTogglingTracker(false);
     }
@@ -238,7 +245,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
       const { url } = await trackersService.getAuthUrl(binding.provider);
       window.location.href = url;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start reconnection');
+      setError(err instanceof Error ? err.message : t('trackersTab.failedToStartReconnection'));
     }
   };
 
@@ -255,7 +262,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
       // which dismisses the card on next render.
       await reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to migrate');
+      setError(err instanceof Error ? err.message : t('trackersTab.failedToMigrate'));
     } finally {
       setMigrating(false);
     }
@@ -302,13 +309,13 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
 
       <SettingsCard
         icon={<ClipboardList />}
-        title="Trackers"
+        title={t('settings.trackers')}
         badge={
           <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground">
-            {bindings.length} configured
+            {bindings.length} {t('trackersTab.configured')}
           </span>
         }
-        description="Issue trackers wired to this space — sprints can start straight from their issues."
+        description={t('trackersTab.issueTrackersWiredToThisSpaceSprints')}
       >
         <div className="space-y-4">
           {error && (
@@ -319,7 +326,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
 
           {bindings.length === 0 ? (
             <div className="rounded-lg border border-dashed px-3.5 py-6 text-center text-xs text-muted-foreground">
-              No trackers connected to this space yet.
+              {t('trackersTab.noTrackersConnectedToThisSpaceYet')}
             </div>
           ) : (
             <div className="divide-y rounded-lg border">
@@ -337,7 +344,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
                         {meta.displayName}
                         {isLegacy && (
                           <span className="ml-2 rounded-full bg-agent-warning/15 px-2 py-0.5 text-[10px] font-normal text-amber-600 dark:text-amber-400">
-                            legacy — migrate to manage
+                            {t('trackersTab.legacyMigrateToManage')}
                           </span>
                         )}
                       </p>
@@ -347,8 +354,8 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
                       {b.provider === 'jira-cloud' && (
                         <p className="text-xs text-muted-foreground">
                           {b.status === 'active'
-                            ? 'Shared with all space members'
-                            : 'Needs reconnection by a Space Owner'}
+                            ? t('trackersTab.sharedWithAllSpaceMembers')
+                            : t('trackersTab.needsReconnectionByASpaceOwner')}
                         </p>
                       )}
                     </div>
@@ -362,7 +369,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
                             onClick={() => handleReconnectTracker(b)}
                             disabled={togglingTracker}
                           >
-                            Reconnect
+                            {t('jira.retry')}
                           </Button>
                         )}
                         <Button
@@ -372,7 +379,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
                           onClick={() => handleRemoveTracker(b)}
                           disabled={togglingTracker}
                         >
-                          Remove
+                          {t('account.remove')}
                         </Button>
                       </div>
                     )}
@@ -390,7 +397,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
                 className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 py-2.5"
               >
                 <p className="text-xs text-muted-foreground">
-                  Start sprints from {displayName} on{' '}
+                  {t('trackersTab.startSprintsFrom')} {displayName} {t('toolsRegistry.on')}{' '}
                   <span className="font-mono break-all">{name}</span>
                 </p>
                 <Button
@@ -405,7 +412,9 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
                   ) : (
                     <Plus className="h-3 w-3" />
                   )}
-                  <span className="truncate">Add {displayName}</span>
+                  <span className="truncate">
+                    {t('jira.addAction')} {displayName}
+                  </span>
                 </Button>
               </div>
             );
@@ -417,11 +426,11 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
             boardsProjects.projects.length === 0 &&
             !bindings.some((binding) => binding.provider === 'azure-boards') && (
               <p className="text-xs text-muted-foreground">
-                No Azure Boards projects are available. Check the Azure Repos connection in{' '}
+                {t('trackersTab.noAzureBoardsProjectsAreAvailableCheck')}{' '}
                 <Link to="?tab=source-control" className="underline">
-                  Source Control
+                  {t('settings.source')}
                 </Link>{' '}
-                and confirm that the connected account can read work items in Azure Boards.
+                {t('trackersTab.andConfirmThatTheConnectedAccountCan')}
               </p>
             )}
 

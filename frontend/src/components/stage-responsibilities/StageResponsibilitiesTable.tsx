@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { Loader2, UserRoundX } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -10,12 +12,13 @@ import {
 } from '@/services/stageResponsibilities';
 
 function MissingRoles({ roles, group, empty }: { roles: string[]; group: string; empty: boolean }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const icon = (
     <UserRoundX
       className="h-6 w-6 text-agent-warning"
       role="img"
-      aria-label="No members"
+      aria-label={t('stageResponsibilitiesTable.noMembers')}
       aria-hidden={false}
     />
   );
@@ -30,18 +33,27 @@ function MissingRoles({ roles, group, empty }: { roles: string[]; group: string;
               ? 'block rounded-sm px-2 text-agent-warning focus-visible:outline focus-visible:outline-2'
               : 'mt-3 rounded-sm text-xs text-agent-warning focus-visible:outline focus-visible:outline-2'
           }
-          aria-label={empty ? `No members. Unassigned ${group}: ${roles.join(', ')}` : undefined}
+          aria-label={
+            empty
+              ? t('stageResponsibilitiesTable.noMembersUnassignedGroupValue', {
+                  group,
+                  value: roles.join(', '),
+                })
+              : undefined
+          }
           onClick={(event) => {
             // Keep the tooltip available on touch and keyboard activation as well as hover.
             event.preventDefault();
             setOpen(true);
           }}
         >
-          {empty ? icon : `${roles.length} unassigned ${roles.length === 1 ? 'role' : 'roles'}`}
+          {empty ? icon : uiI18n.t('quantities.roles', { count: roles.length })}
         </button>
       </TooltipTrigger>
       <TooltipContent className="max-w-xs">
-        <p className="font-bold">Unassigned {group}:</p>
+        <p className="font-bold">
+          {t('stageResponsibilitiesTable.unassigned')} {group}:
+        </p>
         <ul className="mt-1 list-disc space-y-1 pl-4">
           {roles.map((role) => (
             <li key={role}>{role}</li>
@@ -53,11 +65,11 @@ function MissingRoles({ roles, group, empty }: { roles: string[]; group: string;
 }
 
 export function StageRoleEnforcementOffNotice() {
+  const { t } = useTranslation();
   return (
     <p className="text-sm text-muted-foreground">
-      <strong>Business role enforcement is off.</strong> Space Owners and Members can answer and
-      approve stage questions regardless of their assigned business roles. A Space Owner can turn
-      enforcement on in Space Settings → Members.
+      <strong>{t('stageResponsibilitiesTable.businessRoleEnforcementIsOff')}</strong>{' '}
+      {t('stageResponsibilitiesTable.spaceOwnersAndMembersCanAnswerAnd')}
     </p>
   );
 }
@@ -73,6 +85,7 @@ export function StageResponsibilitiesTable({
   refreshVersion?: number;
   members?: Member[];
 }) {
+  const { t } = useTranslation();
   const [confirmed, setConfirmed] = useState<{
     data: StageResponsibilities;
     refreshVersion: number;
@@ -92,7 +105,11 @@ export function StageResponsibilitiesTable({
       })
       .catch((err) => {
         if (active)
-          setError(err instanceof Error ? err.message : 'Could not load responsibilities');
+          setError(
+            err instanceof Error
+              ? err.message
+              : uiI18n.t('stageResponsibilitiesTable.couldNotLoadResponsibilities'),
+          );
       });
     return () => {
       active = false;
@@ -120,7 +137,7 @@ export function StageResponsibilitiesTable({
               {person.name || person.email || person.userId}
               <div className="mt-1 text-xs text-muted-foreground">
                 {fallback
-                  ? 'No current Decision Makers or Contributors. Space Owners decide as fallback.'
+                  ? t('stageResponsibilitiesTable.noCurrentDecisionMakersOrContributorsSpace')
                   : roleNames(
                       (person.roles ?? []).filter((role) => mappedRoles.includes(role)),
                     ).join(', ')}
@@ -136,7 +153,8 @@ export function StageResponsibilitiesTable({
     <div className="space-y-3">
       {intentId && responsibilities && (
         <p className="text-sm text-muted-foreground">
-          {responsibilities.workflowId} · Version {responsibilities.workflowVersion}
+          {responsibilities.workflowId} {t('stageResponsibilitiesTable.version')}{' '}
+          {responsibilities.workflowVersion}
         </p>
       )}
       {intentId && responsibilities?.enforceStageRoles === false && (
@@ -152,12 +170,12 @@ export function StageResponsibilitiesTable({
           <table className="w-full text-left text-sm" aria-busy={!responsibilities && !error}>
             <thead className="bg-muted text-[13px]">
               <tr>
-                <th className="p-3">Stage</th>
-                <th className="p-3">Decision Makers</th>
+                <th className="p-3">{t('stageResponsibilitiesTable.stage')}</th>
+                <th className="p-3">{t('stageResponsibilitiesFields.decisionMakers')}</th>
                 <th className="p-3">
-                  Contributors
+                  {t('stageResponsibilitiesFields.contributors')}
                   <div className="mt-1 text-xs font-normal text-muted-foreground">
-                    (Fallbacks when no Decision Makers)
+                    {t('stageResponsibilitiesTable.fallbacksWhenNoDecisionMakers')}
                   </div>
                 </th>
               </tr>
@@ -176,7 +194,7 @@ export function StageResponsibilitiesTable({
                   <td colSpan={3} className="px-3 py-6">
                     <div role="status" className="flex items-center gap-2 text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      Loading responsibilities…
+                      {t('stageResponsibilitiesTable.loadingResponsibilities')}
                     </div>
                   </td>
                 </tr>
@@ -195,12 +213,12 @@ export function StageResponsibilitiesTable({
                       </td>
                       <td className="p-3">
                         {stage.reason === 'unmapped'
-                          ? 'No role mapping'
+                          ? t('stageResponsibilitiesTable.noRoleMapping')
                           : peopleList(
                               stage.reason === 'contributors' ? [] : stage.decisionMakers,
                               stage.permissions?.decisionMakerRoles ?? [],
                               stage.missingDecisionMakerRoles ?? [],
-                              'Decision Makers',
+                              t('stageResponsibilitiesFields.decisionMakers'),
                               stage.reason === 'owners',
                             )}
                       </td>
@@ -211,7 +229,7 @@ export function StageResponsibilitiesTable({
                               stage.contributors,
                               stage.permissions?.contributorRoles ?? [],
                               stage.missingContributorRoles ?? [],
-                              'Contributors',
+                              t('stageResponsibilitiesFields.contributors'),
                             )}
                       </td>
                     </tr>

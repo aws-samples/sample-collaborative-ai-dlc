@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Copy, Download, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -36,13 +38,14 @@ export function BedrockIamWizard({
   onClose,
   onSubmit,
 }: AgentAuthSetupProps) {
+  const { t } = useTranslation();
   const initial = parseBedrockIamConfig(served);
   const [step, setStep] = useState(0);
   const [brokerRoleArn, setBrokerRoleArn] = useState('');
   const [accountId, setAccountId] = useState(initial?.roleArn.split(':')[4] ?? '');
   const [roleName, setRoleName] = useState(
     initial?.roleArn.split(':role/')[1] ??
-      `CollaborativeBedrock-${projectId ? projectId.slice(0, 12) : 'Platform'}`,
+      `CollaborativeBedrock-${projectId ? projectId.slice(0, 12) : uiI18n.t('toolsRegistry.platform')}`,
   );
   const [region, setRegion] = useState(initial?.region ?? '');
   const [externalId, setExternalId] = useState(initial?.externalId ?? '');
@@ -61,16 +64,18 @@ export function BedrockIamWizard({
       .then((defaults) => {
         if (!active) return;
         if (!defaults.brokerRoleArn)
-          throw new Error(
-            'The deployment needs the IAM setup update before you can configure a role.',
-          );
+          throw new Error(uiI18n.t('bedrockIamWizard.theDeploymentNeedsTheIAMSetupUpdate'));
         setBrokerRoleArn(defaults.brokerRoleArn);
         setAccountId((current) => current || defaults.brokerRoleArn.split(':')[4]);
         setRegion((current) => current || defaults.region);
       })
       .catch((reason) => {
         if (active)
-          setError(reason instanceof Error ? reason.message : 'Could not load setup details');
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : uiI18n.t('bedrockIamWizard.couldNotLoadSetupDetails'),
+          );
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -86,7 +91,9 @@ export function BedrockIamWizard({
     try {
       await operation();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Setup failed. Try again.');
+      setError(
+        reason instanceof Error ? reason.message : t('bedrockIamWizard.setupFailedTryAgain'),
+      );
     } finally {
       setBusy(false);
     }
@@ -111,7 +118,7 @@ export function BedrockIamWizard({
       await navigator.clipboard.writeText(value);
       setCopied(label);
     } catch {
-      setError('Copy failed. You can download the file instead.');
+      setError(t('bedrockIamWizard.copyFailedYouCanDownloadTheFile'));
     }
   };
 
@@ -123,21 +130,23 @@ export function BedrockIamWizard({
           <Button
             size="sm"
             variant="outline"
-            aria-label={`${copied === filename ? 'Copied' : 'Copy'} ${title}`}
+            aria-label={`${copied === filename ? t('codeCommitSourceControlCard.copied') : t('agentSandboxingCard.copy')} ${title}`}
             onClick={() => copy(filename, content)}
           >
             <Copy className="mr-1 h-3 w-3" />
-            {copied === filename ? 'Copied' : 'Copy'}
+            {copied === filename
+              ? t('codeCommitSourceControlCard.copied')
+              : t('agentSandboxingCard.copy')}
             <span className="sr-only"> {title}</span>
           </Button>
           <Button
             size="sm"
             variant="outline"
-            aria-label={`Download ${title}`}
+            aria-label={t('bedrockIamWizard.downloadTitle', { title })}
             onClick={() => download(filename, content)}
           >
             <Download className="mr-1 h-3 w-3" />
-            Download
+            {t('discussionAttachmentCards.download')}
             <span className="sr-only"> {title}</span>
           </Button>
         </div>
@@ -155,17 +164,23 @@ export function BedrockIamWizard({
     >
       <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{projectId ? 'Set up space IAM' : 'Set up Bedrock IAM'}</DialogTitle>
+          <DialogTitle>
+            {projectId
+              ? t('bedrockIamWizard.setUpSpaceIAM')
+              : t('bedrockIamWizard.setUpBedrockIAM')}
+          </DialogTitle>
           <DialogDescription>
-            Connect an AWS role for Claude Code, OpenCode, and Codex. Kiro keeps its separate API
-            key.
+            {t('bedrockIamWizard.connectAnAWSRoleForClaudeCode')}
           </DialogDescription>
         </DialogHeader>
-        <ol className="flex flex-wrap gap-3 text-xs" aria-label="Setup progress">
+        <ol
+          className="flex flex-wrap gap-3 text-xs"
+          aria-label={t('bedrockIamWizard.setupProgress')}
+        >
           {[
-            { id: 0, label: 'Connection' },
-            ...(!existingRole ? [{ id: 1, label: 'AWS setup' }] : []),
-            { id: 2, label: 'Test and review' },
+            { id: 0, label: t('aidlcSourceCard.connection') },
+            ...(!existingRole ? [{ id: 1, label: t('bedrockIamWizard.awsSetup') }] : []),
+            { id: 2, label: t('bedrockIamWizard.testAndReview') },
           ].map(({ id, label }, index) => (
             <li
               key={id}
@@ -179,12 +194,11 @@ export function BedrockIamWizard({
         {step === 0 && (
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              Use this application&apos;s AWS account or enter your central Bedrock account. The
-              inference region can differ from the application region.
+              {t('bedrockIamWizard.useThisApplicationSAWSAccountOr')}
             </p>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="space-y-1 text-sm">
-                Inference AWS account
+                {t('bedrockIamWizard.inferenceAWSAccount')}
                 <Input
                   value={accountId}
                   onChange={(event) => setAccountId(event.target.value)}
@@ -194,7 +208,7 @@ export function BedrockIamWizard({
                 />
               </label>
               <label className="space-y-1 text-sm">
-                Bedrock region
+                {t('bedrockIamWizard.bedrockRegion')}
                 <Input
                   value={region}
                   onChange={(event) => setRegion(event.target.value)}
@@ -204,7 +218,7 @@ export function BedrockIamWizard({
               </label>
             </div>
             <label className="block space-y-1 text-sm">
-              Inference role name or path
+              {t('bedrockIamWizard.inferenceRoleNameOrPath')}
               <Input
                 value={roleName}
                 onChange={(event) => setRoleName(event.target.value)}
@@ -218,22 +232,19 @@ export function BedrockIamWizard({
                 onChange={(event) => setExistingRole(event.target.checked)}
                 disabled={busy}
               />
-              I already have an inference role
+              {t('bedrockIamWizard.iAlreadyHaveAnInferenceRole')}
             </label>
             {existingRole && (
               <p className="text-sm text-muted-foreground">
-                Next, test the role&apos;s existing access. If it connects successfully, you can
-                review the connection without running setup commands. A role used by another
-                deployment can be shared; the next screen can generate commands to connect this
-                deployment.
+                {t('bedrockIamWizard.nextTestTheRoleSExistingAccess')}
               </p>
             )}
             <details className="text-sm">
               <summary className="cursor-pointer text-muted-foreground">
-                External ID (optional)
+                {t('bedrockIamWizard.externalIDOptional')}
               </summary>
               <label className="mt-3 block space-y-1">
-                External ID required by your AWS administrator
+                {t('bedrockIamWizard.externalIDRequiredByYourAWSAdministrator')}
                 <Input
                   value={externalId}
                   onChange={(event) => setExternalId(event.target.value)}
@@ -246,37 +257,39 @@ export function BedrockIamWizard({
         {step === 1 && setup && (
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              Open AWS CloudShell in the indicated account and run these commands, or share the
-              downloaded files with your AWS administrator. The application generates the
-              configuration; it does not change AWS permissions for you.
+              {t('bedrockIamWizard.openAWSCloudShellInTheIndicatedAccount')}
             </p>
             {codePanel(
-              `1. Inference account ${setup.inferenceAccountId}`,
+              uiI18n.t('bedrockIamWizard.text1InferenceAccountInferenceAccountId', {
+                inferenceAccountId: setup.inferenceAccountId,
+              }),
               'bedrock-inference-setup.sh',
               setup.inferenceCommands,
             )}
             {codePanel(
-              `2. Application account ${setup.applicationAccountId}`,
+              uiI18n.t('bedrockIamWizard.text2ApplicationAccountApplicationAccountId', {
+                applicationAccountId: setup.applicationAccountId,
+              }),
               'bedrock-application-setup.sh',
               setup.applicationCommands,
             )}
             <details>
               <summary className="cursor-pointer text-sm font-medium">
-                Role and trust policies
+                {t('bedrockIamWizard.roleAndTrustPolicies')}
               </summary>
               <div className="mt-3 space-y-3">
                 {codePanel(
-                  'Inference role trust policy',
+                  t('bedrockIamWizard.inferenceRoleTrustPolicy'),
                   'bedrock-trust-policy.json',
                   JSON.stringify(setup.trustPolicy, null, 2),
                 )}
                 {codePanel(
-                  'Inference permissions',
+                  t('bedrockIamWizard.inferencePermissions'),
                   'bedrock-inference-policy.json',
                   JSON.stringify(setup.inferencePolicy, null, 2),
                 )}
                 {codePanel(
-                  'Credential broker permission',
+                  t('bedrockIamWizard.credentialBrokerPermission'),
                   'bedrock-assume-role-policy.json',
                   JSON.stringify(setup.assumeRolePolicy, null, 2),
                 )}
@@ -288,17 +301,17 @@ export function BedrockIamWizard({
           <div className="space-y-4">
             {existingRole && (
               <p className="text-sm text-muted-foreground">
-                Test your existing role first. If it is already used by another deployment, you can
-                connect this deployment below while keeping the existing access.
+                {t('bedrockIamWizard.testYourExistingRoleFirstIfIt')}
               </p>
             )}
             <div className="rounded-md border p-4 text-sm">
               <p className="break-all font-medium">{setup.config.roleArn}</p>
-              <p className="mt-1 text-muted-foreground">Bedrock region: {setup.config.region}</p>
+              <p className="mt-1 text-muted-foreground">
+                {t('bedrockIamWizard.bedrockRegion2')} {setup.config.region}
+              </p>
             </div>
             <p className="text-sm text-muted-foreground">
-              Test that the credential broker can assume this role and the runtime can discover
-              Bedrock models. This check does not run inference or incur model charges.
+              {t('bedrockIamWizard.testThatTheCredentialBrokerCanAssume')}
             </p>
             <Button
               variant="outline"
@@ -309,7 +322,9 @@ export function BedrockIamWizard({
                   const result = await verifyBedrockIam(setup.config, projectId);
                   if (!result.verified) {
                     setShowPermissionHelp(true);
-                    throw new Error(result.error || 'The connection could not be verified');
+                    throw new Error(
+                      result.error || t('bedrockIamWizard.theConnectionCouldNotBeVerified'),
+                    );
                   }
                   setModelCount(result.models?.length ?? 0);
                   setShowPermissionHelp(false);
@@ -317,7 +332,7 @@ export function BedrockIamWizard({
                 })
               }
             >
-              Test connection
+              {t('bedrockIamWizard.testConnection')}
             </Button>
             {error && (
               <p role="alert" className="break-words text-sm text-destructive">
@@ -327,8 +342,8 @@ export function BedrockIamWizard({
             {verified && (
               <p role="status" className="flex items-start gap-2 text-sm text-emerald-600">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                Role connected; {modelCount} Claude inference profiles found. Model invocation
-                permissions and Codex model availability are checked when used.
+                {t('bedrockIamWizard.roleConnected')} {modelCount}{' '}
+                {t('bedrockIamWizard.claudeInferenceProfilesFoundModelInvocationPermissions')}
               </p>
             )}
             {existingRole && (
@@ -342,72 +357,79 @@ export function BedrockIamWizard({
                   onClick={() => setShowPermissionHelp((current) => !current)}
                 >
                   {showPermissionHelp
-                    ? 'Hide role reuse setup'
-                    : 'Connect this deployment to the role'}
+                    ? t('bedrockIamWizard.hideRoleReuseSetup')
+                    : t('bedrockIamWizard.connectThisDeploymentToTheRole')}
                 </Button>
                 {showPermissionHelp && (
                   <section
                     id="existing-role-permission-help"
-                    aria-label="Existing role permission help"
+                    aria-label={t('bedrockIamWizard.existingRolePermissionHelp')}
                     className="space-y-3 rounded-md border p-4"
                   >
                     {setup.reuseCommands ? (
                       <>
                         <p className="text-sm text-muted-foreground">
-                          Run this in AWS CloudShell to add this deployment. It keeps the
-                          role&apos;s existing trust and policies, adds this deployment&apos;s
-                          inference permissions for {setup.config.region}, and can be run again.
+                          {t('bedrockIamWizard.runThisInAWSCloudShellToAdd')} {setup.config.region}
+                          {t('bedrockIamWizard.andCanBeRunAgain')}
                         </p>
                         <p className="break-all text-sm">
-                          This deployment&apos;s credential broker: {setup.brokerRoleArn}
+                          {t('bedrockIamWizard.thisDeploymentSCredentialBroker')}{' '}
+                          {setup.brokerRoleArn}
                         </p>
                         {codePanel(
                           setup.applicationAccountId === setup.inferenceAccountId
-                            ? `Connect this deployment — AWS account ${setup.inferenceAccountId}`
-                            : `1. Add deployment access — inference account ${setup.inferenceAccountId}`,
+                            ? t(
+                                'bedrockIamWizard.connectThisDeploymentAWSAccountInferenceAccountId',
+                                { inferenceAccountId: setup.inferenceAccountId },
+                              )
+                            : uiI18n.t(
+                                'bedrockIamWizard.text1AddDeploymentAccessInferenceAccountInferenceAccountId',
+                                { inferenceAccountId: setup.inferenceAccountId },
+                              ),
                           'bedrock-reuse-role.sh',
                           setup.reuseCommands,
                         )}
                         {setup.applicationAccountId !== setup.inferenceAccountId &&
                           codePanel(
-                            `2. Allow role access — application account ${setup.applicationAccountId}`,
+                            uiI18n.t(
+                              'bedrockIamWizard.text2AllowRoleAccessApplicationAccountApplicationAccountId',
+                              { applicationAccountId: setup.applicationAccountId },
+                            ),
                             'bedrock-application-setup.sh',
                             setup.applicationCommands,
                           )}
                         <p className="text-sm">
                           {setup.applicationAccountId === setup.inferenceAccountId
-                            ? 'This command includes both the role trust and application access setup.'
-                            : 'Run each command in its indicated AWS account.'}{' '}
-                          Then choose Test connection again.
+                            ? t('bedrockIamWizard.thisCommandIncludesBothTheRoleTrust')
+                            : t('bedrockIamWizard.runEachCommandInItsIndicatedAWS')}{' '}
+                          {t('bedrockIamWizard.thenChooseTestConnectionAgain')}
                         </p>
                       </>
                     ) : (
                       <p className="text-sm text-muted-foreground">
-                        Deploy the backend update to generate role reuse commands. Your AWS
-                        administrator can also use the policies below to add the missing access.
+                        {t('bedrockIamWizard.deployTheBackendUpdateToGenerateRole')}
                       </p>
                     )}
                     <details>
                       <summary className="cursor-pointer text-sm font-medium">
-                        Required permissions for this deployment
+                        {t('bedrockIamWizard.requiredPermissionsForThisDeployment')}
                       </summary>
                       <p className="my-3 text-sm text-muted-foreground">
-                        These describe this deployment&apos;s access. Add them to the role&apos;s
-                        existing permissions, keeping its other trust relationships and policies.
+                        {t('bedrockIamWizard.theseDescribeThisDeploymentSAccessAdd')}
                       </p>
                       <div className="space-y-3">
                         {codePanel(
-                          'Required inference role trust',
+                          t('bedrockIamWizard.requiredInferenceRoleTrust'),
                           'bedrock-trust-policy.json',
                           JSON.stringify(setup.trustPolicy, null, 2),
                         )}
                         {codePanel(
-                          'Required inference permissions',
+                          t('bedrockIamWizard.requiredInferencePermissions'),
                           'bedrock-inference-policy.json',
                           JSON.stringify(setup.inferencePolicy, null, 2),
                         )}
                         {codePanel(
-                          'Required credential broker permission',
+                          t('bedrockIamWizard.requiredCredentialBrokerPermission'),
                           'bedrock-assume-role-policy.json',
                           JSON.stringify(setup.assumeRolePolicy, null, 2),
                         )}
@@ -419,9 +441,9 @@ export function BedrockIamWizard({
             )}
             <p className="rounded-md bg-muted p-3 text-sm">
               {projectId
-                ? 'New runs in this space will use this IAM role. Existing runs keep their current credentials.'
-                : 'New Bedrock runs will use IAM. Personal and space Bedrock API keys will be disabled for new runs. Existing runs can finish with their original keys.'}{' '}
-              Choose models available in this region in the model settings.
+                ? t('bedrockIamWizard.newRunsInThisSpaceWillUse')
+                : t('bedrockIamWizard.newBedrockRunsWillUseIAMPersonal')}{' '}
+              {t('bedrockIamWizard.chooseModelsAvailableInThisRegionIn')}
             </p>
           </div>
         )}
@@ -437,23 +459,25 @@ export function BedrockIamWizard({
               disabled={busy}
               onClick={() => setStep(existingRole ? 0 : step - 1)}
             >
-              Back
+              {t('common.back')}
             </Button>
           )}
           <Button variant="ghost" disabled={busy} onClick={onClose}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           {step === 0 && (
             <Button
               disabled={busy || !brokerRoleArn || !accountId || !region || !roleName}
               onClick={prepareConnection}
             >
-              {existingRole ? 'Continue to connection test' : 'Generate AWS setup'}
+              {existingRole
+                ? t('bedrockIamWizard.continueToConnectionTest')
+                : t('bedrockIamWizard.generateAWSSetup')}
             </Button>
           )}
           {step === 1 && (
             <Button disabled={busy} onClick={() => setStep(2)}>
-              Continue to test
+              {t('bedrockIamWizard.continueToTest')}
             </Button>
           )}
           {step === 2 && setup && (
@@ -466,10 +490,15 @@ export function BedrockIamWizard({
                 })
               }
             >
-              Review connection change
+              {t('bedrockIamWizard.reviewConnectionChange')}
             </Button>
           )}
-          {busy && <Loader2 className="h-4 w-4 animate-spin self-center" aria-label="Working" />}
+          {busy && (
+            <Loader2
+              className="h-4 w-4 animate-spin self-center"
+              aria-label={t('intentOutcomeCallout.working')}
+            />
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

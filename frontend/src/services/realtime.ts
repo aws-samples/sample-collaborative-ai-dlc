@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { authService } from './auth';
 import { currentSessionEpoch, notifySessionExpired } from './sessionExpiry';
 import {
@@ -153,7 +154,7 @@ export class RealtimeService {
     const epoch = currentSessionEpoch();
     const { session, expired } = await authService.resolveSession();
     if (expired) notifySessionExpired(epoch);
-    if (!session?.idToken) throw new Error('Not authenticated');
+    if (!session?.idToken) throw new Error(uiI18n.t('common.unauthenticated'));
 
     const docToken = await getRealtimeToken(request.scopeTarget);
     if (!this.isCurrent(request)) return;

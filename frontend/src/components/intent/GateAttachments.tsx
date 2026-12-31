@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -19,11 +21,12 @@ export function GateAttachmentControl({
   disabled: boolean;
   questionIndex: number;
 }) {
-  const scope = `question ${questionIndex + 1}`;
+  const { t } = useTranslation();
+  const scope = uiI18n.t('gateAttachments.questionValue', { value: questionIndex + 1 });
   return (
     <FileAttachmentMenu
-      label={`Add attachment for ${scope}`}
-      inputLabel={`Choose ${scope}`}
+      label={t('gateAttachments.addAttachmentForScope', { scope })}
+      inputLabel={t('gateAttachments.chooseScope', { scope })}
       align="end"
       disabled={disabled || upload.busy || upload.files.length >= MAX_ATTACHMENTS}
       onPick={(files) => upload.upload(files, questionIndex)}
@@ -40,14 +43,21 @@ export function GateAttachmentFiles({
   disabled: boolean;
   questionIndex: number;
 }) {
+  const { t } = useTranslation();
   const files = upload.files.filter((file) => file.questionIndex === questionIndex);
   const active = upload.activeQuestionIndex === questionIndex;
   return (
-    <div className="space-y-2" aria-label={`Attachments for question ${questionIndex + 1}`}>
+    <div
+      className="space-y-2"
+      aria-label={t('gateAttachments.attachmentsForQuestionValue', { value: questionIndex + 1 })}
+    >
       <AttachmentFiles
         files={files.map((file) => ({
           ...file,
-          description: `Uploaded by ${file.uploadedByName || file.uploadedBy || 'Unknown user'}`,
+          description: t('gateAttachments.uploadedByValue', {
+            value:
+              file.uploadedByName || file.uploadedBy || uiI18n.t('gateAttachments.unknownUser'),
+          }),
         }))}
         disabled={disabled || upload.busy}
         getFileUrl={upload.getFileUrl}
@@ -64,6 +74,7 @@ export function GateAttachmentFiles({
 }
 
 export function GateAttachments({ upload, disabled }: { upload: Upload; disabled: boolean }) {
+  const { t } = useTranslation();
   const active = upload.activeQuestionIndex == null;
   return (
     <AttachmentPicker
@@ -71,7 +82,10 @@ export function GateAttachments({ upload, disabled }: { upload: Upload; disabled
         .filter((file) => file.questionIndex == null)
         .map((file) => ({
           ...file,
-          description: `Uploaded by ${file.uploadedByName || file.uploadedBy || 'Unknown user'}`,
+          description: t('gateAttachments.uploadedByValue', {
+            value:
+              file.uploadedByName || file.uploadedBy || uiI18n.t('gateAttachments.unknownUser'),
+          }),
         }))}
       disabled={disabled || upload.busy}
       busy={upload.busy && active}

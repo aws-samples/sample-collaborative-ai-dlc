@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
@@ -66,10 +68,14 @@ export function summarizeSensorDetail(detail: SensorDetail | null, result?: stri
     ? detail.artifacts.filter((a) => a?.reason === 'not found in graph').map((a) => a.artifact)
     : [];
   if (missing.length) {
-    return redactRenderedDiagnostic(`missing: ${missing.join(', ')}`);
+    return redactRenderedDiagnostic(
+      uiI18n.t('sensorChips.missingValue', { value: missing.join(', ') }),
+    );
   }
   if (Array.isArray(detail.unreferenced) && detail.unreferenced.length) {
-    return redactRenderedDiagnostic(`unreferenced: ${detail.unreferenced.join(', ')}`);
+    return redactRenderedDiagnostic(
+      uiI18n.t('sensorChips.unreferencedValue', { value: detail.unreferenced.join(', ') }),
+    );
   }
   if (typeof detail.error === 'string' && detail.error) return bounded(detail.error);
   // The top level WINS whenever it carries any explanatory field — that is the
@@ -156,6 +162,7 @@ export function SensorChips({
   summary?: boolean;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const latest = latestSensorRuns(runs);
   if (latest.length === 0) return null;
 
@@ -172,7 +179,7 @@ export function SensorChips({
         title={[...blocking.map(sensorLine), entry.help].join('\n')}
         className={className}
       >
-        {blocking.length} blocking check{blocking.length === 1 ? '' : 's'}
+        {blocking.length} {t('quantities.blockingCheckLabel', { count: blocking.length })}
       </Pill>
     );
   }

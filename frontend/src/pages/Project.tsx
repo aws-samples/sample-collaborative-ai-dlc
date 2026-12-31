@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router';
@@ -36,7 +37,7 @@ import {
 import { GitRepoLink } from '@/components/GitRepoLink';
 import { effectiveSprintStatus } from '@/lib/sprintStatus';
 import { intentsService, type Intent } from '@/services/intents';
-import { displayPhase, humanizeSlug } from '@/lib/displayNames';
+import { displayPhase, humanizeSlug, sprintPhaseLabel } from '@/lib/displayNames';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
 import { useQuery } from '@tanstack/react-query';
@@ -53,6 +54,7 @@ import {
 } from '@/components/space/intentGrouping';
 
 export default function Project() {
+  const { t } = useTranslation();
   const { projectId } = useParams<{ projectId: string }>();
   const [expandedHistory, setExpandedHistory] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -67,7 +69,7 @@ export default function Project() {
   );
 
   const latestSprint = sprints[0] ?? null;
-  if (!projectId) return <div className="p-6">Space not found</div>;
+  if (!projectId) return <div className="p-6">{t('space.notFound')}</div>;
 
   if (!project && projectLoading) {
     return (
@@ -82,17 +84,15 @@ export default function Project() {
   if (!project && projectError) {
     return (
       <div className="mx-auto flex min-h-64 max-w-lg flex-col items-center justify-center gap-3 text-center">
-        <h1 className="text-lg font-semibold">Couldn't load this space</h1>
-        <p className="max-w-sm text-sm text-muted-foreground">
-          The space list could not be loaded. Check your connection and try again.
-        </p>
+        <h1 className="text-lg font-semibold">{t('space.unavailable')}</h1>
+        <p className="max-w-sm text-sm text-muted-foreground">{t('space.listFailed')}</p>
         <div className="flex flex-wrap justify-center gap-2">
           <Button onClick={() => void refreshProject()} className="gap-2">
             <RotateCw className="h-4 w-4" />
-            Retry
+            {t('common.retry')}
           </Button>
           <Button asChild variant="outline">
-            <Link to="/dashboard">Back to spaces</Link>
+            <Link to="/dashboard">{t('space.back')}</Link>
           </Button>
         </div>
       </div>
@@ -102,12 +102,10 @@ export default function Project() {
   if (!project) {
     return (
       <div className="mx-auto flex min-h-64 max-w-lg flex-col items-center justify-center gap-3 text-center">
-        <h1 className="text-lg font-semibold">Space not found</h1>
-        <p className="text-sm text-muted-foreground">
-          This space may have been removed, or you may no longer have access to it.
-        </p>
+        <h1 className="text-lg font-semibold">{t('space.notFound')}</h1>
+        <p className="text-sm text-muted-foreground">{t('space.removed')}</p>
         <Button asChild variant="outline">
-          <Link to="/dashboard">Back to spaces</Link>
+          <Link to="/dashboard">{t('space.back')}</Link>
         </Button>
       </div>
     );
@@ -129,30 +127,34 @@ export default function Project() {
           <h1 className="text-lg font-bold tracking-tight truncate">{project.name}</h1>
           <Badge variant="outline" className="gap-1 text-2xs shrink-0">
             <Archive className="h-2.5 w-2.5" />
-            v1 · read-only
+            {t('space.legacyVersion')}
           </Badge>
         </div>
       </div>
 
       <div className="rounded-lg border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-        This is a v1 space. The v1 sprint lifecycle has been retired — existing sprints, artifacts,
-        and agent history remain viewable, but nothing new can be created or executed here. New work
-        happens in v2 spaces (intents).
+        {t('space.retired')}
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
         {project.gitRepo && (
           <GitRepoLink gitRepo={project.gitRepo} gitProvider={project.gitProvider} />
         )}
-        {latestSprint?.branch && <span>Last recorded branch: {latestSprint.branch}</span>}
-        {project.createdAt && <RelativeTime prefix="Created" value={project.createdAt} />}
+        {latestSprint?.branch && (
+          <span>
+            {t('space.lastBranch')} {latestSprint.branch}
+          </span>
+        )}
+        {project.createdAt && (
+          <RelativeTime prefix={t('space.created')} value={project.createdAt} />
+        )}
       </div>
       <div className="grid gap-6">
         <Card className="flex flex-col">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-3 min-h-7">
               <div className="flex items-center gap-2">
-                <CardTitle className="text-sm">Iterations</CardTitle>
+                <CardTitle className="text-sm">{t('space.iterations')}</CardTitle>
                 {sprints.length > 0 && (
                   <Badge variant="secondary" className="text-2xs h-5">
                     {sprints.length}
@@ -177,21 +179,19 @@ export default function Project() {
                 onClick={() => setExpandedHistory(expandedHistory === projectId ? null : projectId)}
               >
                 {expandedHistory === projectId
-                  ? 'Show first 10 iterations'
-                  : `Show all ${sprints.length} iterations`}
+                  ? t('space.first')
+                  : t('space.allIterations', { total: sprints.length })}
               </Button>
             )}
             {historyLoading && !sprints.length && (
               <p className="text-sm text-muted-foreground" role="status">
-                Loading iteration history…
+                {t('space.loadingHistory')}
               </p>
             )}
             {!historyLoading && sprints.length === 0 && (
               <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-10 text-center">
-                <p className="text-sm text-muted-foreground">No iterations</p>
-                <p className="text-xs text-muted-foreground/60 mt-1">
-                  This v1 space is read-only — sprints can no longer be created.
-                </p>
+                <p className="text-sm text-muted-foreground">{t('space.noIterations')}</p>
+                <p className="text-xs text-muted-foreground/60 mt-1">{t('space.noSprints')}</p>
               </div>
             )}
           </CardContent>
@@ -213,6 +213,7 @@ const SPRINT_STATUS_PILL: Record<
 };
 
 function SprintRow({ sprint, projectId }: { sprint: Sprint; projectId: string }) {
+  const { t } = useTranslation();
   const status = effectiveSprintStatus(sprint);
   const phaseRoute =
     sprint.phase === 'CONSTRUCTION' ? '/construction' : sprint.phase === 'REVIEW' ? '/review' : '';
@@ -226,17 +227,17 @@ function SprintRow({ sprint, projectId }: { sprint: Sprint; projectId: string })
         <span className="text-xs text-muted-foreground">
           {sprint.createdAt ? (
             <time dateTime={sprint.createdAt}>
-              Created {formatAbsolute(sprint.createdAt, { includeTime: false })}
+              {t('space.created')} {formatAbsolute(sprint.createdAt, { includeTime: false })}
             </time>
           ) : null}
-          {sprint.prUrl && ' · Pull request recorded'}
+          {sprint.prUrl && t('space.pr')}
         </span>
       </span>
       <span className="flex shrink-0 flex-col items-end gap-1 text-right text-xs text-muted-foreground">
-        <span>{displayPhase(sprint.phase.toLowerCase())}</span>
+        <span>{sprintPhaseLabel(displayPhase(sprint.phase.toLowerCase()))}</span>
         {status !== 'idle' && (
           <span className="inline-flex items-center gap-1">
-            <span className="sr-only">Last status: </span>
+            <span className="sr-only">{t('space.lastStatus')} </span>
             <StatusPill
               kind={SPRINT_STATUS_PILL[status].kind}
               status={SPRINT_STATUS_PILL[status].status}
@@ -262,6 +263,7 @@ function IntentsView({
   projectId: string;
   onNavigate: (path: string) => void;
 }) {
+  const { t } = useTranslation();
   const { intents, loading, error, updatedAt, refresh } = useSpaceIntents(projectId);
   const [searchParams, setSearchParams] = useSearchParams();
   const filter = parseSpaceFilter(searchParams.get(SPACE_FILTER_PARAM));
@@ -345,7 +347,7 @@ function IntentsView({
       queryClient.removeQueries({ queryKey: ['intent', projectId, target.id] });
       void queryClient.invalidateQueries({ queryKey: qk.projectIntents(projectId) });
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Failed to delete intent');
+      setDeleteError(err instanceof Error ? err.message : t('intent.deleteError'));
     } finally {
       setDeletingIntent(null);
     }
@@ -362,7 +364,7 @@ function IntentsView({
       void queryClient.invalidateQueries({ queryKey: qk.intentDetail(projectId, target.id) });
       void queryClient.invalidateQueries({ queryKey: qk.projectIntents(projectId) });
     } catch (err) {
-      setCancelError(err instanceof Error ? err.message : 'Failed to cancel the run');
+      setCancelError(err instanceof Error ? err.message : t('intent.cancelError'));
     } finally {
       setCancellingIntent(null);
     }
@@ -399,7 +401,7 @@ function IntentsView({
   const newIntentButton = (
     <Button disabled={readOnly} onClick={() => onNavigate(newIntentPath)} className="gap-1.5">
       <Plus aria-hidden="true" />
-      New intent
+      {t('intent.newAction')}
     </Button>
   );
   // The workflow's name, never "Default": the default workflow has one too.
@@ -423,7 +425,7 @@ function IntentsView({
               />
             )}
             <span className="truncate" data-testid="space-workflow">
-              Workflow <span aria-hidden="true">·</span> {workflowLabel}
+              {t('space.workflow')} <span aria-hidden="true">·</span> {workflowLabel}
               {project.workflowVersion != null && ` v${project.workflowVersion}`}
             </span>
           </span>
@@ -437,7 +439,7 @@ function IntentsView({
           <Button asChild variant="outline" className="gap-1.5">
             <Link to={settingsPath}>
               <Settings aria-hidden="true" />
-              {isOwner ? 'Settings' : 'View settings'}
+              {isOwner ? t('navigation.settings') : t('space.viewSettings')}
             </Link>
           </Button>
         }
@@ -445,13 +447,13 @@ function IntentsView({
 
       <section aria-labelledby="space-intents-heading" className="space-y-3">
         <h2 id="space-intents-heading" className="sr-only">
-          Intents
+          {t('intent.plural')}
         </h2>
         {errorMessage && allIntents && (
           <Alert
             tone="danger"
             live
-            title="Couldn't refresh intents"
+            title={t('space.refreshIntentsError')}
             action={
               <Button
                 size="sm"
@@ -460,40 +462,40 @@ function IntentsView({
                 loading={retrying}
               >
                 <RotateCw aria-hidden="true" />
-                Retry
+                {t('common.retry')}
               </Button>
             }
           >
-            Showing the last loaded list. {errorMessage}
+            {t('intent.lastList')} {errorMessage}
           </Alert>
         )}
         {waitingLoading ? (
           <p role="status" className="text-sm text-muted-foreground">
-            Loading waiting intents…
+            {t('intent.waitingLoading')}
           </p>
         ) : waitingFailed && !errorMessage ? (
           <Alert
             tone="danger"
             live
-            title="Couldn't load waiting intents"
+            title={t('space.loadWaitingIntentsError')}
             action={
               <Button size="sm" variant="outline" onClick={() => void refetchWaiting()}>
                 <RotateCw aria-hidden="true" />
-                Retry
+                {t('common.retry')}
               </Button>
             }
           >
-            The intent list may be incomplete.
+            {t('intent.incomplete')}
           </Alert>
         ) : null}
         {allIntents === undefined && loading ? (
-          <LoadingState label="Loading intents" lines={4} />
+          <LoadingState label={t('space.loadingIntents')} lines={4} />
         ) : allIntents === undefined ? (
           <ErrorState
             live
             size="section"
-            title="Couldn't load intents"
-            description="The list could not be retrieved, so this space may not be empty."
+            title={t('intent.loadError')}
+            description={t('intent.listError')}
             onRetry={() => void retryIntents()}
             retrying={retrying}
           />
@@ -501,8 +503,8 @@ function IntentsView({
           <EmptyState
             size="section"
             icon={Sparkles}
-            title="No intents yet"
-            description="Describe what you want to build; the AI-DLC workflow takes it from there."
+            title={t('intent.empty')}
+            description={t('intent.emptyHint')}
             action={newIntentButton}
           />
         ) : (
@@ -522,8 +524,7 @@ function IntentsView({
                 className="text-center text-xs text-muted-foreground"
                 data-testid="intent-api-cap-notice"
               >
-                Showing the first {API_INTENT_CAP} intents returned by the space, plus any
-                additional waiting intents loaded.
+                {t('intent.limit', { total: API_INTENT_CAP })}
               </p>
             )}
           </>
@@ -560,7 +561,7 @@ function IntentsView({
               }}
               disabled={!!cancellingIntent}
             >
-              {cancellingIntent ? 'Cancelling…' : cancelCopy.confirm}
+              {cancellingIntent ? t('intent.cancelling') : cancelCopy.confirm}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -574,11 +575,13 @@ function IntentsView({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete intent</AlertDialogTitle>
+            <AlertDialogTitle>{t('intent.delete')}</AlertDialogTitle>
             <AlertDialogDescription>
-              “{confirmDeleteIntent ? intentRowTitle(confirmDeleteIntent) : 'This intent'}” and all
-              of its artifacts, questions, discussions and run history will be permanently removed.
-              This cannot be undone.
+              {t('intent.deleteAll', {
+                title: confirmDeleteIntent
+                  ? intentRowTitle(confirmDeleteIntent)
+                  : t('intent.fallback'),
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {deleteError && (
@@ -587,7 +590,7 @@ function IntentsView({
             </p>
           )}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={!!deletingIntent}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={!!deletingIntent}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={(e) => {
@@ -596,7 +599,7 @@ function IntentsView({
               }}
               disabled={!!deletingIntent}
             >
-              {deletingIntent ? 'Deleting…' : 'Delete intent'}
+              {deletingIntent ? t('space.deleting') : t('intent.delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

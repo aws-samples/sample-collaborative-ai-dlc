@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -17,12 +18,13 @@ export function ArtifactBodyStatus({
   onRetry?: () => void;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const unavailable = artifact.contentUnavailable ?? null;
 
   if (unavailable === 'too_large') {
     return (
       <p role="status" className={cn('text-xs text-muted-foreground', className)}>
-        This document is too large to display here.
+        {t('artifactBodyStatus.thisDocumentIsTooLargeToDisplay')}
       </p>
     );
   }
@@ -32,7 +34,7 @@ export function ArtifactBodyStatus({
         role="alert"
         className={cn('flex items-center gap-2 text-xs text-destructive', className)}
       >
-        The document couldn't be loaded.
+        {t('artifactBodyStatus.theDocumentCouldnTBeLoaded')}
         {onRetry && (
           <Button
             type="button"
@@ -41,7 +43,7 @@ export function ArtifactBodyStatus({
             className="h-6 px-2 text-[11px]"
             onClick={onRetry}
           >
-            Retry
+            {t('common.retry')}
           </Button>
         )}
       </div>
@@ -54,7 +56,7 @@ export function ArtifactBodyStatus({
         className={cn('flex items-center gap-2 text-xs text-muted-foreground', className)}
       >
         <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-        Loading document…
+        {t('artifactBodyStatus.loadingDocument')}
       </p>
     );
   }

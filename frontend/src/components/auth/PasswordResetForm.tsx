@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import type React from 'react';
 import { Loader2 } from 'lucide-react';
@@ -5,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/contexts/AuthContext';
-import { PASSWORD_POLICY_HINT, passwordPolicyError } from '@/lib/passwordPolicy';
+import { passwordPolicyError } from '@/lib/passwordPolicy';
 
 interface Props {
   initialUsername: string;
@@ -18,6 +19,7 @@ interface Props {
 // Forgot-password flow for local Cognito accounts: request an emailed code,
 // then set a new password with it.
 export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }: Props) {
+  const { t } = useTranslation();
   const { requestPasswordReset, confirmPasswordReset } = useAuth();
   const [step, setStep] = useState<'request' | 'confirm'>('request');
   const [username, setUsername] = useState(initialUsername);
@@ -35,7 +37,7 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
     try {
       await action();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Password reset failed');
+      setError(err instanceof Error ? err.message : t('login.resetFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -50,15 +52,15 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
 
   const handleRequest = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim()) return setError('Enter your email address');
+    if (!username.trim()) return setError(t('login.enterEmail'));
     void sendCode();
   };
 
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!code.trim()) return setError('Enter the verification code');
-    if (newPassword !== confirmPassword) return setError('Passwords do not match');
-    const policyError = passwordPolicyError(newPassword);
+    if (!code.trim()) return setError(t('login.enterCode'));
+    if (newPassword !== confirmPassword) return setError(t('login.mismatch'));
+    const policyError = passwordPolicyError(newPassword, t);
     if (policyError) return setError(policyError);
     void run(async () => {
       await confirmPasswordReset(username.trim(), code.trim(), newPassword);
@@ -78,7 +80,7 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
         {notice && <p className="text-sm text-muted-foreground">{notice}</p>}
         {errorBanner}
         <div>
-          <Label htmlFor="resetUsername">Email</Label>
+          <Label htmlFor="resetUsername">{t('common.email')}</Label>
           <Input
             id="resetUsername"
             type="email"
@@ -94,10 +96,10 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
         <Button type="submit" className="w-full" disabled={submitting}>
           {submitting ? (
             <>
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Sending...
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('common.sending')}
             </>
           ) : (
-            'Send verification code'
+            t('login.sendCode')
           )}
         </Button>
         <div className="flex justify-between">
@@ -107,13 +109,13 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
             variant="link"
             className="px-0"
             onClick={() => {
-              if (!username.trim()) return setError('Enter your email address');
+              if (!username.trim()) return setError(t('login.enterEmail'));
               setError('');
               setStep('confirm');
             }}
             disabled={submitting}
           >
-            I already have a code
+            {t('login.haveCode')}
           </Button>
           <Button
             type="button"
@@ -122,7 +124,7 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
             onClick={onCancel}
             disabled={submitting}
           >
-            Back to sign in
+            {t('login.back')}
           </Button>
         </div>
       </form>
@@ -132,18 +134,15 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
   return (
     <form onSubmit={handleConfirm} className="space-y-4">
       {/* The app client masks unknown accounts, so never confirm the account exists. */}
-      <p className="text-sm text-muted-foreground">
-        If an account exists for {username.trim()}, a verification code has been sent to its email
-        address.
-      </p>
+      <p className="text-sm text-muted-foreground">{t('login.sent', { email: username.trim() })}</p>
       {resent && (
         <p role="status" className="text-sm text-emerald-700">
-          A new verification code has been sent.
+          {t('login.resent')}
         </p>
       )}
       {errorBanner}
       <div>
-        <Label htmlFor="resetCode">Verification code</Label>
+        <Label htmlFor="resetCode">{t('login.code')}</Label>
         <Input
           id="resetCode"
           inputMode="numeric"
@@ -156,7 +155,7 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
         />
       </div>
       <div>
-        <Label htmlFor="resetNewPw">New password</Label>
+        <Label htmlFor="resetNewPw">{t('login.newPassword')}</Label>
         <Input
           id="resetNewPw"
           type="password"
@@ -168,11 +167,11 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
           className="mt-1"
         />
         <p id="resetPolicyHint" className="mt-1 text-xs text-muted-foreground">
-          {PASSWORD_POLICY_HINT}
+          {t('login.policy')}
         </p>
       </div>
       <div>
-        <Label htmlFor="resetConfirmPw">Confirm new password</Label>
+        <Label htmlFor="resetConfirmPw">{t('login.confirmNewPassword')}</Label>
         <Input
           id="resetConfirmPw"
           type="password"
@@ -186,10 +185,10 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
       <Button type="submit" className="w-full" disabled={submitting}>
         {submitting ? (
           <>
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Resetting...
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('login.resetting')}
           </>
         ) : (
-          'Reset password'
+          t('login.resetAction')
         )}
       </Button>
       <div className="flex justify-between">
@@ -200,7 +199,7 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
           onClick={() => void sendCode()}
           disabled={submitting}
         >
-          Resend code
+          {t('login.resend')}
         </Button>
         <Button
           type="button"
@@ -209,7 +208,7 @@ export function PasswordResetForm({ initialUsername, notice, onDone, onCancel }:
           onClick={onCancel}
           disabled={submitting}
         >
-          Back to sign in
+          {t('login.back')}
         </Button>
       </div>
     </form>

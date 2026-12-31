@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, Plus, Trash2 } from 'lucide-react';
@@ -57,6 +59,7 @@ export function ScopeBuilder({
   onRemoveScope,
   onSaveScope,
 }: ScopeBuilderProps) {
+  const { t } = useTranslation();
   const [mode, setMode] = useState<'edit' | 'new'>('edit');
   const [scopeName, setScopeName] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -142,7 +145,9 @@ export function ScopeBuilder({
       for (const artifact of stageConsumes(stagesById[stageId])) {
         const producers = producerByArtifact.get(artifact) ?? [];
         if (producers.length > 0 && !producers.some((producer) => selected.has(producer))) {
-          warnings.push(`${stageId} consumes ${artifact} outside this scope`);
+          warnings.push(
+            uiI18n.t('scopeBuilder.stageidConsumesArtifactOutsideThisScope', { stageId, artifact }),
+          );
         }
       }
     }
@@ -197,7 +202,7 @@ export function ScopeBuilder({
     <div className="grid gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
       <div className="rounded-md border bg-background p-3">
         <div className="mb-3 flex items-center gap-2">
-          <h2 className="text-sm font-semibold">Scopes</h2>
+          <h2 className="text-sm font-semibold">{t('composer.scopes')}</h2>
           <Button
             type="button"
             variant="outline"
@@ -211,7 +216,7 @@ export function ScopeBuilder({
             disabled={readOnly}
           >
             <Plus className="h-3 w-3" />
-            New
+            {t('discussionThread.new')}
           </Button>
         </div>
         <div className="space-y-1">
@@ -242,7 +247,9 @@ export function ScopeBuilder({
             </div>
           ))}
           {scopeIds.length === 0 && (
-            <p className="px-1 py-3 text-xs text-muted-foreground">No workflow scopes yet.</p>
+            <p className="px-1 py-3 text-xs text-muted-foreground">
+              {t('scopeBuilder.noWorkflowScopesYet')}
+            </p>
           )}
         </div>
       </div>
@@ -251,30 +258,35 @@ export function ScopeBuilder({
         <div className="border-b p-3">
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_12rem]">
             <div className="grid gap-2">
-              <Label htmlFor={scopeNameId}>Scope name</Label>
+              <Label htmlFor={scopeNameId}>{t('scopeBuilder.scopeName')}</Label>
               <Input
                 id={scopeNameId}
                 value={scopeName}
                 onChange={(event) => setScopeName(event.target.value)}
                 disabled={readOnly || mode === 'edit'}
-                placeholder="Minimum viable product"
+                placeholder={t('scopeBuilder.minimumViableProduct')}
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor={scopeIdId}>Scope id</Label>
+              <Label htmlFor={scopeIdId}>{t('scopeBuilder.scopeId')}</Label>
               <Input id={scopeIdId} value={editingScopeId ?? ''} readOnly disabled />
             </div>
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
             <Badge variant="secondary">
-              {selected.size} of {allVisibleStageIds.length} stages
+              {selected.size} {t('questionEditor.of')} {allVisibleStageIds.length}{' '}
+              {t('scopeBuilder.stages')}
             </Badge>
             <Badge variant={setDefault ? 'default' : 'outline'}>
-              {setDefault ? 'Default scope' : 'Not default'}
+              {setDefault ? t('scopeBuilder.defaultScope') : t('scopeBuilder.notDefault')}
             </Badge>
-            {createBlock && <Badge variant="outline">Creates scope block</Badge>}
-            {preview?.valid === true && <Badge variant="outline">Preview valid</Badge>}
-            {preview?.valid === false && <Badge variant="destructive">Preview blocked</Badge>}
+            {createBlock && <Badge variant="outline">{t('scopeBuilder.createsScopeBlock')}</Badge>}
+            {preview?.valid === true && (
+              <Badge variant="outline">{t('scopeBuilder.previewValid')}</Badge>
+            )}
+            {preview?.valid === false && (
+              <Badge variant="destructive">{t('scopeBuilder.previewBlocked')}</Badge>
+            )}
             <label className="ml-auto inline-flex items-center gap-2">
               <input
                 type="checkbox"
@@ -282,7 +294,7 @@ export function ScopeBuilder({
                 onChange={(event) => setSetDefault(event.target.checked)}
                 disabled={readOnly}
               />
-              Default
+              {t('intentConfigurationDialog.default')}
             </label>
           </div>
         </div>
@@ -306,7 +318,11 @@ export function ScopeBuilder({
                         onChange={(event) => togglePhase(stageIds, event.target.checked)}
                         disabled={readOnly}
                       />
-                      {group.name}
+                      {group.key === '__unphased__'
+                        ? t('phaseLanes.unphased')
+                        : group.name === 'New phase'
+                          ? t('phaseLanes.newPhase')
+                          : group.name}
                     </label>
                     <span className="ml-auto text-xs text-muted-foreground">
                       {selectedCount}/{stageIds.length}
@@ -332,7 +348,9 @@ export function ScopeBuilder({
                           <span className="min-w-0 flex-1 truncate">
                             {stage?.name ?? placement.stageId}
                           </span>
-                          {isBranch && <Badge variant="outline">unit branch</Badge>}
+                          {isBranch && (
+                            <Badge variant="outline">{t('stageEditor.unitBranch')}</Badge>
+                          )}
                         </label>
                       );
                     })}
@@ -343,13 +361,13 @@ export function ScopeBuilder({
           </div>
 
           <aside className="space-y-3 rounded-md border bg-muted/20 p-3">
-            <h3 className="text-sm font-semibold">Coverage</h3>
+            <h3 className="text-sm font-semibold">{t('scopeBuilder.coverage')}</h3>
             {missingProducerWarnings.length === 0 &&
             previewIssues.length === 0 &&
             unwiredStages.length === 0 ? (
               <p className="flex items-center gap-2 text-xs text-muted-foreground">
                 <CheckCircle2 className="h-3.5 w-3.5 text-agent-success" />
-                No coverage warnings.
+                {t('scopeBuilder.noCoverageWarnings')}
               </p>
             ) : (
               <div className="space-y-2">
@@ -361,7 +379,7 @@ export function ScopeBuilder({
                 ))}
                 {unwiredStages.slice(0, 4).map((placement) => (
                   <WarningLine key={placement.stageId}>
-                    {placement.stageId} is not wired to any scope.
+                    {placement.stageId} {t('scopeBuilder.isNotWiredToAnyScope')}
                   </WarningLine>
                 ))}
               </div>
@@ -373,7 +391,11 @@ export function ScopeBuilder({
               onClick={save}
               disabled={readOnly || !editingScopeId || saving}
             >
-              {saving ? 'Saving...' : mode === 'new' ? 'Create scope' : 'Save membership'}
+              {saving
+                ? t('common.saving')
+                : mode === 'new'
+                  ? t('scopeBuilder.createScope')
+                  : t('scopeBuilder.saveMembership')}
             </Button>
           </aside>
         </div>

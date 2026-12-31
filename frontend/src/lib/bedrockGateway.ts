@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // A deployment can send API-key inference to a Bedrock gateway instead of Amazon Bedrock
 // (Terraform `bedrock_gateway_url`). Bedrock keys are then gateway keys, and only Claude Code
 // can use them: OpenCode and Codex always call AWS endpoints.
@@ -19,19 +20,20 @@ export function bedrockGatewayHost(url?: string | null): string | null {
 export function bedrockKeyFieldCopy(gatewayHost: string | null) {
   if (gatewayHost) {
     return {
-      label: 'Bedrock Gateway Key',
-      emptyPlaceholder: 'Enter the gateway key',
-      rotatePlaceholder: 'Enter a new key to rotate, or leave blank',
-      helpText: `Sent to the Bedrock gateway at ${gatewayHost}. Enables Claude Code; OpenCode and Codex cannot use a gateway.`,
+      label: uiI18n.t('bedrockGateway.bedrockGatewayKey'),
+      emptyPlaceholder: uiI18n.t('bedrockGateway.enterTheGatewayKey'),
+      rotatePlaceholder: uiI18n.t('bedrockGateway.enterANewKeyToRotateOr'),
+      helpText: uiI18n.t('bedrockGateway.sentToTheBedrockGatewayAtGatewayHost', { gatewayHost }),
     };
   }
   return {
-    label: 'Bedrock Bearer Token',
-    emptyPlaceholder: 'Enter AWS_BEARER_TOKEN_BEDROCK value',
-    rotatePlaceholder: 'Enter a new token to rotate, or leave blank',
-    helpText: 'Enables Claude Code, OpenCode and Codex.',
+    label: uiI18n.t('bedrockGateway.bedrockBearerToken'),
+    emptyPlaceholder: uiI18n.t('bedrockGateway.enterAWSBEARERTOKENBEDROCKValue'),
+    rotatePlaceholder: uiI18n.t('bedrockGateway.enterANewTokenToRotateOr'),
+    helpText: uiI18n.t('bedrockGateway.enablesClaudeCodeOpenCodeAndCodex'),
   };
 }
 
 /** Why the runtime reports an installed, authenticated CLI as unavailable. */
-export const BEDROCK_GATEWAY_UNAVAILABLE = 'not supported by the Bedrock gateway';
+export const bedrockGatewayUnavailable = () =>
+  uiI18n.t('bedrockGateway.notSupportedByTheBedrockGateway');

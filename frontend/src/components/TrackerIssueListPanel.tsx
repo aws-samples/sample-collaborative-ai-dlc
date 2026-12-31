@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -37,8 +39,8 @@ const formatErrorDetail = (err: unknown): FormattedError => {
       const retryAfter = typeof err.body?.retryAfter === 'number' ? err.body.retryAfter : null;
       return {
         message: retryAfter
-          ? `Rate limit reached. Try again in ${retryAfter}s.`
-          : 'Rate limit reached. Try again soon.',
+          ? uiI18n.t('trackerIssueListPanel.rateLimitReachedTryAgainInRetryAfter', { retryAfter })
+          : uiI18n.t('intentSourcePicker.rateLimitReachedTryAgainSoon'),
         reconnect: false,
         notConnected: false,
       };
@@ -51,7 +53,8 @@ const formatErrorDetail = (err: unknown): FormattedError => {
       };
     }
   }
-  const message = err instanceof Error ? err.message : 'Failed to load issues';
+  const message =
+    err instanceof Error ? err.message : uiI18n.t('intentSourcePicker.failedToLoadIssues');
   return {
     message,
     reconnect: false,
@@ -60,6 +63,7 @@ const formatErrorDetail = (err: unknown): FormattedError => {
 };
 
 export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [state, setState] = useState<'open' | 'closed'>('open');
   const [searchInput, setSearchInput] = useState('');
@@ -187,9 +191,15 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
     if (loading) return null;
     if (issues.length === 0) return null;
     if (totalCount != null) {
-      return `Showing ${issues.length} of ${totalCount.toLocaleString()} matches`;
+      return t('trackerIssueListPanel.showingLengthOfValueMatches', {
+        length: issues.length,
+        value: totalCount.toLocaleString(),
+      });
     }
-    return `Showing ${issues.length} issue${issues.length === 1 ? '' : 's'}${hasNext ? '+' : ''}`;
+    return uiI18n.t('quantities.showingIssues', {
+      count: issues.length,
+      suffix: hasNext ? '+' : '',
+    });
   })();
 
   return (
@@ -211,7 +221,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                 className="h-7 rounded-r-none gap-1"
                 onClick={() => setState('open')}
               >
-                <CircleDot className="h-3 w-3" /> Open
+                <CircleDot className="h-3 w-3" /> {t('common.open')}
               </Button>
               <Button
                 variant={state === 'closed' ? 'secondary' : 'ghost'}
@@ -219,7 +229,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                 className="h-7 rounded-l-none gap-1"
                 onClick={() => setState('closed')}
               >
-                <CheckCircle2 className="h-3 w-3" /> Closed
+                <CheckCircle2 className="h-3 w-3" /> {t('intentSourcePicker.closed')}
               </Button>
             </div>
             <div className="relative">
@@ -227,7 +237,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
               <Input
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search issues..."
+                placeholder={t('trackerIssueListPanel.searchIssues')}
                 className="pl-8 h-7 w-48 text-xs"
               />
             </div>
@@ -242,12 +252,15 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
             <div className="flex-1">
               <p>
                 {errorDetail?.reconnect
-                  ? `${chrome.resourceLabel} authentication expired — reconnect to continue.`
+                  ? uiI18n.t(
+                      'trackerIssueListPanel.resourcelabelAuthenticationExpiredReconnectToContinue',
+                      { resourceLabel: chrome.resourceLabel },
+                    )
                   : error}
               </p>
               {(errorDetail?.notConnected || errorDetail?.reconnect) && (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  v1 space tracker settings are retired; existing linked sprints remain viewable.
+                  {t('trackerIssueListPanel.v1SpaceTrackerSettingsAreRetiredExisting')}
                 </p>
               )}
             </div>
@@ -265,18 +278,29 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
           <p className="text-xs text-muted-foreground py-4 text-center">
             {debouncedQuery ? (
               <>
-                No {state} issues match "{debouncedQuery}".{' '}
+                {uiI18n.t('trackerIssueListPanel.noMatches', {
+                  state:
+                    state === 'open'
+                      ? t('intentSourcePicker.openState')
+                      : t('intentSourcePicker.closedState'),
+                  query: debouncedQuery,
+                })}{' '}
                 <button
                   type="button"
                   className="underline hover:no-underline"
                   onClick={() => setSearchInput('')}
                 >
-                  Clear search
+                  {t('space.clearSearch')}
                 </button>
                 .
               </>
             ) : (
-              `No ${state} issues.`
+              t('trackerIssueListPanel.noStateIssues', {
+                state:
+                  state === 'open'
+                    ? t('intentSourcePicker.openState')
+                    : t('intentSourcePicker.closedState'),
+              })
             )}
           </p>
         ) : (
@@ -295,7 +319,10 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                         <Badge
                           variant="secondary"
                           className="text-[9px] h-4 px-1.5 gap-1 shrink-0"
-                          title={`${issue.entityType} (from ${chrome.resourceLabel.replace(/ issue$/, '')})`}
+                          title={uiI18n.t('trackerIssueListPanel.entitytypeFromValue', {
+                            entityType: issue.entityType,
+                            value: chrome.resourceLabel.replace(/ issue$/, ''),
+                          })}
                         >
                           {issue.entityIconUrl && (
                             <img
@@ -333,7 +360,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                       ))}
                     </div>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
-                      Opened by {issue.author.handle} ·{' '}
+                      {t('trackerIssueListPanel.openedBy')} {issue.author.handle} ·{' '}
                       {new Date(issue.createdAt).toLocaleDateString()}
                     </p>
                   </div>
@@ -344,7 +371,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                       className="gap-1.5 shrink-0"
                       onClick={() => navigate(`/space/${project.id}/sprint/${existingSprint.id}`)}
                     >
-                      Open sprint
+                      {t('trackerIssueListPanel.openSprint')}
                     </Button>
                   )}
                 </div>
@@ -361,7 +388,7 @@ export function TrackerIssueListPanel({ project, binding, sprints }: Props) {
                   disabled={loadingMore}
                 >
                   {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {loadingMore ? 'Loading...' : 'Load more'}
+                  {loadingMore ? t('timelinePanel.loading') : t('intentSourcePicker.loadMore')}
                 </Button>
               </div>
             )}

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { Check, Copy, TriangleAlert } from 'lucide-react';
 import type { NativeWorkflowExport } from '@/services/intents';
@@ -29,6 +31,7 @@ const workspaceDirectoryName = (value?: string | null) => {
 };
 
 const CommandBlock = ({ children, label }: { children: string; label: string }) => {
+  const { t: translate } = useTranslation();
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -47,8 +50,8 @@ const CommandBlock = ({ children, label }: { children: string; label: string }) 
         variant="ghost"
         size="icon"
         className="absolute right-1.5 top-1.5 h-7 w-7"
-        aria-label={copied ? `${label} copied` : label}
-        title={copied ? 'Copied' : label}
+        aria-label={copied ? translate('nativeExportSetupDialog.labelCopied', { label }) : label}
+        title={copied ? translate('codeCommitSourceControlCard.copied') : label}
         onClick={() => void copy()}
       >
         {copied ? (
@@ -72,6 +75,7 @@ export function NativeExportSetupDialog({
   projectName,
   onClose,
 }: NativeExportSetupDialogProps) {
+  const { t } = useTranslation();
   const setup = exportResult?.setup ?? null;
   const showSetup = setup?.showWorkspaceSetup ?? false;
   const exportDirectory = workspaceDirectoryName(projectName);
@@ -107,12 +111,14 @@ export function NativeExportSetupDialog({
       <AlertDialogContent className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-4xl min-w-0 overflow-x-hidden overflow-y-scroll [&>*]:min-w-0">
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {showSetup ? 'Set up your local workspace' : 'Workspace downloaded with warnings'}
+            {showSetup
+              ? t('nativeExportSetupDialog.setUpYourLocalWorkspace')
+              : t('nativeExportSetupDialog.workspaceDownloadedWithWarnings')}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {showSetup
-              ? 'The workspace download is in progress. Source code should be retrieved separately from Git using your own credentials.'
-              : 'Review these warnings before continuing with the downloaded workspace.'}
+              ? t('nativeExportSetupDialog.theWorkspaceDownloadIsInProgressSource')
+              : t('nativeExportSetupDialog.reviewTheseWarningsBeforeContinuingWithThe')}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
@@ -123,7 +129,7 @@ export function NativeExportSetupDialog({
           >
             <div className="flex items-center gap-2 font-medium">
               <TriangleAlert className="h-4 w-4 shrink-0 text-amber-600" />
-              Export warnings
+              {t('nativeExportSetupDialog.exportWarnings')}
             </div>
             <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
               {exportResult.warnings.map((warning, index) => (
@@ -136,39 +142,46 @@ export function NativeExportSetupDialog({
         {showSetup && setup?.mode === 'workspace-sync' && (
           <ol className="list-decimal space-y-4 pl-5 text-sm">
             <li>
-              Create an empty workspace directory and extract the downloaded ZIP:
-              <CommandBlock label="Copy extraction commands">{extractCommands}</CommandBlock>
+              {t('nativeExportSetupDialog.createAnEmptyWorkspaceDirectoryAndExtract')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyExtractionCommands')}>
+                {extractCommands}
+              </CommandBlock>
             </li>
             <li>
-              Clone the repositories declared by the export:
-              <CommandBlock label="Copy workspace sync command">
+              {t('nativeExportSetupDialog.cloneTheRepositoriesDeclaredByTheExport')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyWorkspaceSyncCommand')}>
                 {setup.syncCommand ?? ''}
               </CommandBlock>
               <p className="mt-1 text-xs text-muted-foreground">
-                This reads <code>repos.json</code> and clones{' '}
+                {t('nativeExportSetupDialog.thisReads')} <code>repos.json</code>{' '}
+                {t('nativeExportSetupDialog.andClones')}{' '}
                 {setup.repositories.length === 1
-                  ? 'the repository'
-                  : `all ${setup.repositories.length} repositories`}
-                {' on their declared intent branches.'}
+                  ? uiI18n.t('nativeExportSetupDialog.theRepository')
+                  : uiI18n.t('nativeExportSetupDialog.allLengthRepositories', {
+                      length: setup.repositories.length,
+                    })}
+                {uiI18n.t('nativeExportSetupDialog.onTheirDeclaredIntentBranches')}
               </p>
             </li>
             <li>
-              Start the selected harness:
+              {t('nativeExportSetupDialog.startTheSelectedHarness')}
               {launchCommand ? (
-                <CommandBlock label="Copy harness command">{launchCommand}</CommandBlock>
+                <CommandBlock label={t('nativeExportSetupDialog.copyHarnessCommand')}>
+                  {launchCommand}
+                </CommandBlock>
               ) : (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Open this directory in Kiro IDE.
+                  {t('nativeExportSetupDialog.openThisDirectoryInKiroIDE')}
                 </p>
               )}
               <p className="mt-1 text-xs text-muted-foreground">
-                Open this directory in your IDE. VS Code users may open{' '}
+                {t('nativeExportSetupDialog.openThisDirectoryInYourIDEVS')}{' '}
                 <code>aidlc.code-workspace</code>.
               </p>
             </li>
             <li>
-              Then run inside the agent session:
-              <CommandBlock label="Copy AI-DLC command">
+              {t('nativeExportSetupDialog.thenRunInsideTheAgentSession')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyAIDLCCommand')}>
                 {constructionContinueCommand ?? ''}
               </CommandBlock>
             </li>
@@ -178,22 +191,36 @@ export function NativeExportSetupDialog({
         {showSetup && setup?.mode === 'manual-workspace' && (
           <ol className="list-decimal space-y-4 pl-5 text-sm">
             <li>
-              Create an empty workspace directory and extract the downloaded ZIP:
-              <CommandBlock label="Copy extraction commands">{extractCommands}</CommandBlock>
+              {t('nativeExportSetupDialog.createAnEmptyWorkspaceDirectoryAndExtract')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyExtractionCommands')}>
+                {extractCommands}
+              </CommandBlock>
             </li>
             <li>
-              Clone each repository into the workspace:
+              {t('nativeExportSetupDialog.cloneEachRepositoryIntoTheWorkspace')}
               {setup.repositories.map((repository) => (
                 <div key={repository.id} className="mt-3 space-y-3">
                   <div>
-                    <p className="text-xs font-medium">Fresh clone: {repository.id}</p>
-                    <CommandBlock label={`Copy fresh clone command for ${repository.id}`}>
+                    <p className="text-xs font-medium">
+                      {t('nativeExportSetupDialog.freshClone')} {repository.id}
+                    </p>
+                    <CommandBlock
+                      label={t('nativeExportSetupDialog.copyFreshCloneCommandForId', {
+                        id: repository.id,
+                      })}
+                    >
                       {`git clone --branch ${shellQuote(repository.branch)} -- ${shellQuote(repository.url)} ${shellQuote(`./${repository.directory}`)}`}
                     </CommandBlock>
                   </div>
                   <div>
-                    <p className="text-xs font-medium">Existing clone: {repository.id}</p>
-                    <CommandBlock label={`Copy existing clone commands for ${repository.id}`}>
+                    <p className="text-xs font-medium">
+                      {t('nativeExportSetupDialog.existingClone')} {repository.id}
+                    </p>
+                    <CommandBlock
+                      label={t('nativeExportSetupDialog.copyExistingCloneCommandsForId', {
+                        id: repository.id,
+                      })}
+                    >
                       {[
                         `git -C ${shellQuote(`./${repository.directory}`)} fetch origin`,
                         `git -C ${shellQuote(`./${repository.directory}`)} switch ${shellQuote(repository.branch)}`,
@@ -204,23 +231,25 @@ export function NativeExportSetupDialog({
                 </div>
               ))}
               <p className="mt-2 text-xs text-muted-foreground">
-                Keep these repositories as immediate children of the workspace, alongside{' '}
-                <code>aidlc/</code> and the harness directory.
+                {t('nativeExportSetupDialog.keepTheseRepositoriesAsImmediateChildrenOf')}{' '}
+                <code>aidlc/</code> {t('nativeExportSetupDialog.andTheHarnessDirectory')}
               </p>
             </li>
             <li>
-              Start the selected harness:
+              {t('nativeExportSetupDialog.startTheSelectedHarness')}
               {launchCommand ? (
-                <CommandBlock label="Copy harness command">{launchCommand}</CommandBlock>
+                <CommandBlock label={t('nativeExportSetupDialog.copyHarnessCommand')}>
+                  {launchCommand}
+                </CommandBlock>
               ) : (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Open this directory in Kiro IDE.
+                  {t('nativeExportSetupDialog.openThisDirectoryInKiroIDE')}
                 </p>
               )}
             </li>
             <li>
-              Then run inside the agent session:
-              <CommandBlock label="Copy AI-DLC command">
+              {t('nativeExportSetupDialog.thenRunInsideTheAgentSession')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyAIDLCCommand')}>
                 {constructionContinueCommand ?? ''}
               </CommandBlock>
             </li>
@@ -230,12 +259,18 @@ export function NativeExportSetupDialog({
         {showSetup && setup?.mode === 'manual-clone' && (
           <ol className="list-decimal space-y-4 pl-5 text-sm">
             <li>
-              Retrieve the source repository and its intent branch:
+              {t('nativeExportSetupDialog.retrieveTheSourceRepositoryAndItsIntent')}
               {setup.repositories.map((repository) => (
                 <div key={repository.id} className="mt-3 space-y-3">
                   <div>
-                    <p className="text-xs font-medium">Fresh clone</p>
-                    <CommandBlock label={`Copy fresh clone commands for ${repository.id}`}>
+                    <p className="text-xs font-medium">
+                      {t('nativeExportSetupDialog.freshClone2')}
+                    </p>
+                    <CommandBlock
+                      label={t('nativeExportSetupDialog.copyFreshCloneCommandsForId', {
+                        id: repository.id,
+                      })}
+                    >
                       {[
                         `git clone --branch ${shellQuote(repository.branch)} -- ${shellQuote(repository.url)} ${shellQuote(`./${repository.directory}`)}`,
                         `cd ${shellQuote(`./${repository.directory}`)}`,
@@ -243,8 +278,14 @@ export function NativeExportSetupDialog({
                     </CommandBlock>
                   </div>
                   <div>
-                    <p className="text-xs font-medium">Existing clone</p>
-                    <CommandBlock label={`Copy existing clone commands for ${repository.id}`}>
+                    <p className="text-xs font-medium">
+                      {t('nativeExportSetupDialog.existingClone2')}
+                    </p>
+                    <CommandBlock
+                      label={t('nativeExportSetupDialog.copyExistingCloneCommandsForId', {
+                        id: repository.id,
+                      })}
+                    >
                       {[
                         `cd ${shellQuote(`/path/to/${repository.directory}`)}`,
                         'git fetch origin',
@@ -257,24 +298,26 @@ export function NativeExportSetupDialog({
               ))}
             </li>
             <li>
-              From the repository root, extract the downloaded workspace:
-              <CommandBlock label="Copy extraction command">
+              {t('nativeExportSetupDialog.fromTheRepositoryRootExtractTheDownloaded')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyExtractionCommand')}>
                 {`unzip ${downloadedZip} -d .`}
               </CommandBlock>
             </li>
             <li>
-              Start the selected harness:
+              {t('nativeExportSetupDialog.startTheSelectedHarness')}
               {launchCommand ? (
-                <CommandBlock label="Copy harness command">{launchCommand}</CommandBlock>
+                <CommandBlock label={t('nativeExportSetupDialog.copyHarnessCommand')}>
+                  {launchCommand}
+                </CommandBlock>
               ) : (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Open this directory in Kiro IDE.
+                  {t('nativeExportSetupDialog.openThisDirectoryInKiroIDE')}
                 </p>
               )}
             </li>
             <li>
-              Then run inside the agent session:
-              <CommandBlock label="Copy AI-DLC command">
+              {t('nativeExportSetupDialog.thenRunInsideTheAgentSession')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyAIDLCCommand')}>
                 {constructionContinueCommand ?? ''}
               </CommandBlock>
             </li>
@@ -284,23 +327,27 @@ export function NativeExportSetupDialog({
         {showSetup && setup?.mode === 'extract-only' && (
           <ol className="list-decimal space-y-4 pl-5 text-sm">
             <li>
-              Create a project directory and extract the downloaded workspace:
-              <CommandBlock label="Copy extraction commands">{extractCommands}</CommandBlock>
+              {t('nativeExportSetupDialog.createAProjectDirectoryAndExtractThe')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyExtractionCommands')}>
+                {extractCommands}
+              </CommandBlock>
             </li>
-            <li>Open the extracted workspace directory in your IDE.</li>
+            <li>{t('nativeExportSetupDialog.openTheExtractedWorkspaceDirectoryInYour')}</li>
             <li>
-              Start the selected harness:
+              {t('nativeExportSetupDialog.startTheSelectedHarness')}
               {launchCommand ? (
-                <CommandBlock label="Copy harness command">{launchCommand}</CommandBlock>
+                <CommandBlock label={t('nativeExportSetupDialog.copyHarnessCommand')}>
+                  {launchCommand}
+                </CommandBlock>
               ) : (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Open this directory in Kiro IDE.
+                  {t('nativeExportSetupDialog.openThisDirectoryInKiroIDE')}
                 </p>
               )}
             </li>
             <li>
-              Then run inside the agent session:
-              <CommandBlock label="Copy AI-DLC command">
+              {t('nativeExportSetupDialog.thenRunInsideTheAgentSession')}
+              <CommandBlock label={t('nativeExportSetupDialog.copyAIDLCCommand')}>
                 {constructionContinueCommand ?? ''}
               </CommandBlock>
             </li>
@@ -308,7 +355,7 @@ export function NativeExportSetupDialog({
         )}
 
         <AlertDialogFooter>
-          <AlertDialogAction onClick={onClose}>Done</AlertDialogAction>
+          <AlertDialogAction onClick={onClose}>{t('artifactContentEditor.done')}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Save button + inline result feedback ("Saved" / error message) used by every
 // settings card on the Platform Admin page. Deduplicates the button/spinner/
 // result-row block the old Admin page repeated per card.
@@ -22,12 +24,13 @@ export function SaveStatusButton({
   onClick,
   disabled,
   saving,
-  label = 'Save',
-  savingLabel = 'Saving…',
+  label = uiI18n.t('artifactCard.save'),
+  savingLabel = uiI18n.t('jira.saving'),
   result,
-  savedMessage = 'Saved',
+  savedMessage = uiI18n.t('keys.saved'),
   errorMessage,
 }: Props) {
+  const { t } = useTranslation();
   return (
     <div className="flex items-center gap-3 pt-1">
       <Button size="sm" onClick={onClick} disabled={saving || disabled} className="gap-1.5">
@@ -41,7 +44,7 @@ export function SaveStatusButton({
       )}
       {result === 'error' && (
         <span className="text-xs text-destructive flex items-center gap-1">
-          <XCircle className="h-3.5 w-3.5" /> {errorMessage || 'Failed to save'}
+          <XCircle className="h-3.5 w-3.5" /> {errorMessage || t('settings.saveError')}
         </span>
       )}
     </div>

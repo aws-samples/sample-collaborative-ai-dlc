@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -37,6 +39,7 @@ interface IntentGraphPopoverProps {
 }
 
 export function IntentGraphPopover({ neighbors, className }: IntentGraphPopoverProps) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
 
   if (neighbors.length === 0)
@@ -76,7 +79,7 @@ export function IntentGraphPopover({ neighbors, className }: IntentGraphPopoverP
               variant="ghost"
               size="icon"
               className={cn('h-6 w-6 relative', className)}
-              aria-label={`${neighbors.length} connection${neighbors.length !== 1 ? 's' : ''}`}
+              aria-label={uiI18n.t('quantities.connection', { count: neighbors.length })}
               onClick={(e) => e.stopPropagation()}
             >
               <Network className="h-3 w-3" />
@@ -86,14 +89,15 @@ export function IntentGraphPopover({ neighbors, className }: IntentGraphPopoverP
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent>Related items</TooltipContent>
+        <TooltipContent>{t('intentGraphPopover.relatedItems')}</TooltipContent>
       </Tooltip>
       <PopoverContent className="w-72 p-0" align="start" onClick={(e) => e.stopPropagation()}>
         <div className="px-3 py-2 border-b">
           <div className="flex items-center gap-1.5">
             <Network className="h-3.5 w-3.5 text-muted-foreground" />
             <span className="text-xs font-medium">
-              {neighbors.length} connection{neighbors.length !== 1 ? 's' : ''}
+              {neighbors.length}{' '}
+              {uiI18n.t('quantities.connectionLabel', { count: neighbors.length })}
             </span>
           </div>
         </div>

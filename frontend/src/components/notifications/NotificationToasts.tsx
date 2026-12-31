@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // The in-app channel in the browser. While a person is signed in, the app
 // keeps the socket of their personal channel open on every page; a
 // notification delivered on it (lambda/notification-delivery) is shown here
@@ -111,6 +112,7 @@ export function NotificationToasts() {
 }
 
 function NotificationToast({ entry, onClose }: { entry: NotificationEntry; onClose: () => void }) {
+  const { t } = useTranslation();
   const close = useRef(onClose);
   close.current = onClose;
 
@@ -145,10 +147,10 @@ function NotificationToast({ entry, onClose }: { entry: NotificationEntry; onClo
           <Link
             to={entry.link}
             onClick={open}
-            aria-label={`Open: ${entry.text}`}
+            aria-label={t('notifications.openLabel', { text: entry.text })}
             className="mt-0.5 inline-flex min-h-6 items-center rounded-sm text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Open
+            {t('common.open')}
           </Link>
         )}
       </div>
@@ -157,7 +159,7 @@ function NotificationToast({ entry, onClose }: { entry: NotificationEntry; onClo
         size="icon"
         className="h-6 w-6 shrink-0"
         onClick={onClose}
-        aria-label={`Dismiss: ${entry.text}`}
+        aria-label={t('notifications.dismissLabel', { text: entry.text })}
       >
         <X className="h-3 w-3" aria-hidden="true" />
       </Button>

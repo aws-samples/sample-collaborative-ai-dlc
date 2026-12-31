@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { MethodologyReleasePin } from '@/services/intents';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -6,6 +7,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 // never migrate; unpinned (legacy) intents render
 // nothing so their UI stays byte-identical to pre-#482.
 export function MethodologyReleaseBadge({ release }: { release: MethodologyReleasePin | null }) {
+  const { t } = useTranslation();
   if (!release) return null;
   const label = release.upstreamVersion || release.sourceSha.slice(0, 7);
   return (
@@ -22,9 +24,11 @@ export function MethodologyReleaseBadge({ release }: { release: MethodologyRelea
         </TooltipTrigger>
         <TooltipContent>
           <div className="space-y-0.5 text-xs">
-            <div>Pinned to {release.releaseId}</div>
+            <div>
+              {t('methodologyReleaseBadge.pinnedTo')} {release.releaseId}
+            </div>
             <div className="text-muted-foreground">
-              closure {release.closureDigest.slice(0, 12)}…
+              {t('methodologyReleaseBadge.closure')} {release.closureDigest.slice(0, 12)}…
             </div>
           </div>
         </TooltipContent>

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useId, useMemo, useRef } from 'react';
 import { repoDisplayName, type GitProvider, type GitRepo } from '../services/gitProvider';
 import { RefreshCw } from 'lucide-react';
@@ -40,6 +42,7 @@ interface MultiProps extends BaseProps {
 export type GitRepoSelectProps = SingleProps | MultiProps;
 
 export function GitRepoSelect(props: GitRepoSelectProps) {
+  const { t } = useTranslation();
   const { provider, instance, onAuthorizationRequired } = props;
   const radioName = useId();
   const {
@@ -83,8 +86,8 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
 
   if (fetching)
     return (
-      <div role="status" aria-busy="true" aria-label="Loading repositories" className="space-y-2">
-        <span className="sr-only">Loading repositories...</span>
+      <div role="status" aria-busy="true" aria-label={t('git.loading')} className="space-y-2">
+        <span className="sr-only">{t('git.loadingList')}</span>
         <Skeleton className="h-10 w-full bg-muted" />
         <Skeleton className="h-60 w-full bg-muted" />
       </div>
@@ -104,9 +107,7 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
   // explicit-ARN list alike).
   const emptyHint =
     provider === 'codecommit' ? (
-      <p className="px-3 pb-4 text-center text-xs text-gray-500">
-        Ask your AWS admin to grant the platform role access to the repositories you need.
-      </p>
+      <p className="px-3 pb-4 text-center text-xs text-gray-500">{t('git.askAws')}</p>
     ) : null;
 
   // Both modes share the search, the list and its notices. They differ in the
@@ -139,15 +140,15 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search repositories..."
+          placeholder={t('git.search')}
           className="min-w-0 flex-1 border dark:border-gray-600 rounded px-3 py-2 text-sm dark:bg-gray-700 dark:text-white"
         />
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          aria-label="Refresh repositories"
-          title="Refresh repositories"
+          aria-label={t('git.refresh')}
+          title={t('git.refresh')}
           aria-busy={isFetching || searching}
           disabled={isFetching || searching}
           onClick={refresh}
@@ -187,31 +188,29 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
       </div>
       {loadingMore && filtered.length > 0 && (
         <p role="status" className="text-xs text-gray-500">
-          Loading more repositories...
+          {t('git.more')}
         </p>
       )}
       {incomplete === 'capped' && (
         <p role="status" className="text-xs text-gray-500">
-          More repositories are available.
+          {t('git.moreAvailable')}
         </p>
       )}
       {incomplete === 'failed' && (
         <p role="alert" className="text-xs text-amber-600">
-          Some repositories could not be loaded. Retry to continue.
+          {t('git.partialRetry')}
         </p>
       )}
       {incomplete && (
         <Button type="button" variant="outline" size="sm" disabled={isFetching} onClick={loadMore}>
-          {incomplete === 'failed' ? 'Retry loading more repositories' : 'Load more repositories'}
+          {incomplete === 'failed' ? t('git.retryLoadingMore') : t('git.loadMore')}
         </Button>
       )}
       <p className="text-xs text-muted-foreground">
-        {canSearch
-          ? 'Searches GitLab for 3 or more characters; shorter text filters loaded repositories.'
-          : 'Search filters loaded repositories. Load more to search the remaining repositories.'}
+        {canSearch ? t('git.searchGitLabHint') : t('git.searchLoadedHint')}
       </p>
       {props.multiple && selected.size > 0 && (
-        <p className="text-xs text-gray-500">{selected.size} selected</p>
+        <p className="text-xs text-gray-500">{t('git.selected', { total: selected.size })}</p>
       )}
     </div>
   );
@@ -230,6 +229,7 @@ function RepositoryLoadError({
   refresh: () => void;
   authorizationRequired: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="space-y-3">
       <Alert tone="danger" live>
@@ -239,11 +239,11 @@ function RepositoryLoadError({
         )}
       </Alert>
       <Button type="button" variant="outline" size="sm" onClick={refresh}>
-        Retry loading repositories
+        {t('git.retry')}
       </Button>
       {authorizationRequired && onReviewConnection ? (
         <Button type="button" variant="outline" size="sm" onClick={onReviewConnection}>
-          Review connection
+          {t('git.review')}
         </Button>
       ) : provider !== 'codecommit' && authorizationRequired && beforeConnect ? (
         <GitConnectButton
@@ -265,8 +265,8 @@ function emptyRepositoryMessage(
   repoCount: number,
   incomplete: boolean,
 ) {
-  if (searching) return 'Searching...';
-  if (loadingMore) return 'Loading more repositories...';
-  if (repoCount === 0 && incomplete) return 'No repositories found in the pages loaded so far.';
-  return repoCount === 0 ? 'No repositories available' : 'No matching repositories';
+  if (searching) return uiI18n.t('git.searching');
+  if (loadingMore) return uiI18n.t('git.more');
+  if (repoCount === 0 && incomplete) return uiI18n.t('git.noneInLoadedPages');
+  return repoCount === 0 ? uiI18n.t('git.empty') : uiI18n.t('git.noMatches');
 }

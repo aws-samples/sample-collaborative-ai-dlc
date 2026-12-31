@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -48,9 +50,11 @@ function patchDelta(content: string): string {
   const additions = lines.filter((line) => /^\s*\+\s*\d+:\s?/.test(line)).length;
   const deletions = lines.filter((line) => /^\s*-\s*\d+:\s?/.test(line)).length;
   if (!additions && !deletions) return '';
-  if (additions && !deletions) return `+${additions} ${additions === 1 ? 'line' : 'lines'}`;
-  if (!additions && deletions) return `-${deletions} ${deletions === 1 ? 'line' : 'lines'}`;
-  return `+${additions}/-${deletions} lines`;
+  if (additions && !deletions)
+    return `+${additions} ${uiI18n.t('quantities.line', { count: additions })}`;
+  if (!additions && deletions)
+    return `-${deletions} ${uiI18n.t('quantities.line', { count: deletions })}`;
+  return uiI18n.t('agentOutputTranscript.additionsDeletionsLines', { additions, deletions });
 }
 
 function coalesceLegacyPatchRows(rows: IntentOutput[]): IntentOutput[] {
@@ -73,7 +77,7 @@ function coalesceLegacyPatchRows(rows: IntentOutput[]): IntentOutput[] {
       display: {
         type: 'edit',
         level: 'info',
-        title: `Updated (${patchDelta(content)})`,
+        title: uiI18n.t('agentOutputTranscript.updatedValue', { value: patchDelta(content) }),
         details: content.trim(),
         hiddenByDefault: false,
       },
@@ -114,7 +118,12 @@ function nativeWriteInfo(entry: ProgressEntry): { action: string; path: string }
   if (!match?.[2]) return null;
   const operation = match[1].toLowerCase();
   return {
-    action: operation === 'create' ? 'Created' : operation === 'write' ? 'Wrote' : 'Updated',
+    action:
+      operation === 'create'
+        ? uiI18n.t('space.created')
+        : operation === 'write'
+          ? uiI18n.t('agentOutputTranscript.wrote')
+          : uiI18n.t('work.updated'),
     path: match[2].trim(),
   };
 }
@@ -138,8 +147,8 @@ function coalesceNativeFsRows(entries: ProgressEntry[]): ProgressEntry[] {
         display: {
           type: 'batch_read',
           level: 'info',
-          title: `Read: ${basenameish(readPath)}`,
-          ...(bytes ? { summary: `${bytes} bytes` } : {}),
+          title: uiI18n.t('agentOutputTranscript.readValue', { value: basenameish(readPath) }),
+          ...(bytes ? { summary: uiI18n.t('agentOutputTranscript.bytesBytes', { bytes }) } : {}),
         },
       });
       continue;
@@ -178,10 +187,11 @@ function coalesceNativeFsRows(entries: ProgressEntry[]): ProgressEntry[] {
 function lifecycleStatuses(text: string): string[] {
   const clean = cleanProgressText(text);
   const statuses: string[] = [];
-  if (/\bparked\b/i.test(clean)) statuses.push('Parked');
+  if (/\bparked\b/i.test(clean)) statuses.push(uiI18n.t('agentOutputTranscript.parked'));
   const answer = clean.match(/\banswered\s+["']([^"']+)["']/i)?.[1];
-  if (answer) statuses.push(`Answered: ${answer}`);
-  if (/\bresum(?:e|ed|ing)\b/i.test(clean)) statuses.push('Resumed');
+  if (answer) statuses.push(uiI18n.t('agentOutputTranscript.answeredAnswer', { answer }));
+  if (/\bresum(?:e|ed|ing)\b/i.test(clean))
+    statuses.push(uiI18n.t('agentOutputTranscript.resumed'));
   return statuses;
 }
 
@@ -251,15 +261,16 @@ export function AgentOutputTranscript({
   loading?: boolean;
   hasRaw?: boolean;
 }) {
+  const { t } = useTranslation();
   const visibleRows = progressEntries(rows);
   if (visibleRows.length === 0) {
     return (
       <p className="text-xs text-muted-foreground">
         {loading
-          ? 'Loading output...'
+          ? t('agentOutputTranscript.loadingOutput')
           : hasRaw
-            ? 'Routine tool output is hidden in Progress.'
-            : 'Waiting for output...'}
+            ? t('agentOutputTranscript.routineToolOutputIsHiddenInProgress')
+            : t('agentOutputTranscript.waitingForOutput')}
       </p>
     );
   }
@@ -273,6 +284,7 @@ export function AgentOutputTranscript({
 }
 
 function ProgressRow({ row, display }: { row: IntentOutput; display: IntentOutputDisplay }) {
+  const { t } = useTranslation();
   const Icon = iconForDisplay(display);
   const isProblem = display.level === 'error' || display.level === 'warning';
   const isSuccess = display.level === 'success';
@@ -330,7 +342,12 @@ function ProgressRow({ row, display }: { row: IntentOutput; display: IntentOutpu
         </div>
       </div>
       {display.details && (
-        <Disclosure variant="inline" title="Details" defaultOpen={isProblem} className="mt-2">
+        <Disclosure
+          variant="inline"
+          title={t('wizard.details')}
+          defaultOpen={isProblem}
+          className="mt-2"
+        >
           <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/60 p-2 font-mono text-2xs leading-relaxed">
             {display.details}
           </pre>
@@ -349,13 +366,13 @@ function displayForProgressRow(row: IntentOutput): IntentOutputDisplay {
     const keys = isCreated ? ['title', 'id', 'artifactId', 'artifactType'] : ['id', 'artifactId'];
     const label = extractLegacyParam(row.content, keys);
     if (label && (isCreated || display.title?.match(/:\s*artifact$/i))) {
-      display.title = `${isCreated ? 'Created artifact' : 'Loaded artifact'}: ${label}`;
+      display.title = `${isCreated ? uiI18n.t('agentOutputTranscript.createdArtifact') : uiI18n.t('agentOutputTranscript.loadedArtifact')}: ${label}`;
     }
   }
 
   if (display.type === 'question' && !/^Question:/i.test(display.title ?? '')) {
     const question = extractLegacyParam(row.content, ['text', 'question']);
-    if (question) display.title = `Question: ${question}`;
+    if (question) display.title = uiI18n.t('agentOutputTranscript.questionQuestion', { question });
   }
 
   if (display.type === 'edit') {
@@ -368,8 +385,10 @@ function displayForProgressRow(row: IntentOutput): IntentOutputDisplay {
     ]);
     const delta = patchDelta(row.content);
     let action = '';
-    if (/\bFile created successfully\b|\bCreating:\s/i.test(row.content)) action = 'Created';
-    else if (/^Running tool (?:fs_)?write\b/im.test(row.content)) action = 'Wrote';
+    if (/\bFile created successfully\b|\bCreating:\s/i.test(row.content))
+      action = uiI18n.t('space.created');
+    else if (/^Running tool (?:fs_)?write\b/im.test(row.content))
+      action = uiI18n.t('agentOutputTranscript.wrote');
     if (action && target) display.title = `${action}: ${basenameish(target)}`;
     if (delta && display.title && !display.title.includes(`(${delta})`)) {
       display.title = `${display.title} (${delta})`;

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { AlertCircle } from 'lucide-react';
@@ -22,6 +23,7 @@ export function MigrateTrackerCard({
   migrationResult,
   onMigrate,
 }: Props) {
+  const { t: translate } = useTranslation();
   // A project still needs migration when issueIntegrationEnabled is true and
   // it has no real trackers — the legacy synthetic binding (`id:
   // 'legacy-github'`) the backend appends doesn't count, since it isn't
@@ -35,33 +37,36 @@ export function MigrateTrackerCard({
       <CardHeader className="pb-3">
         <CardTitle className="text-base flex items-center gap-2">
           <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-          Migrate to the new tracker data model
+          {translate('migrateTrackerCard.migrateToTheNewTrackerDataModel')}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          This space uses the legacy issue-tracker data model. Migrating updates this space and its
-          sprints to the new model so you'll be able to add Jira and other tracker providers (per{' '}
-          <code>#194</code>) when they ship.
+          {translate('migrateTrackerCard.thisSpaceUsesTheLegacyIssueTracker')} <code>#194</code>
+          {translate('migrateTrackerCard.whenTheyShip')}
         </p>
         <p className="text-xs text-muted-foreground">
-          Your existing GitHub-issue links stay intact. No data is deleted; this is a one-time
-          backfill that takes a few seconds.
+          {translate('migrateTrackerCard.yourExistingGitHubIssueLinksStayIntact')}
         </p>
         {migrationResult && (
           <p className="text-xs text-emerald-700 dark:text-emerald-400">
-            Migrated: {migrationResult.projectsApplied} space binding(s),{' '}
-            {migrationResult.sprintsApplied} sprint(s).
+            {translate('migrateTrackerCard.migrated')} {migrationResult.projectsApplied}{' '}
+            {translate('migrateTrackerCard.spaceBindingS')} {migrationResult.sprintsApplied}{' '}
+            {translate('migrateTrackerCard.sprintS')}
           </p>
         )}
         {canEditProject ? (
           <div className="flex justify-end">
             <Button size="sm" onClick={onMigrate} disabled={migrating}>
-              {migrating ? 'Migrating…' : 'Migrate now'}
+              {migrating
+                ? translate('migrateTrackerCard.migrating')
+                : translate('migrateTrackerCard.migrateNow')}
             </Button>
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">Only Space Owners can run the migration.</p>
+          <p className="text-xs text-muted-foreground">
+            {translate('migrateTrackerCard.onlySpaceOwnersCanRunTheMigration')}
+          </p>
         )}
       </CardContent>
     </Card>

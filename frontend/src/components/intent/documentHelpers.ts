@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { IntentArtifact } from '@/services/intents';
 import type { IntentStageRow } from '@/contexts/IntentContext';
 
@@ -72,7 +73,7 @@ export function stripDocSuffix(title: string, token: string | null): string {
 }
 
 const NO_PHASE_PATH = '';
-const NO_PHASE_LABEL = 'Other';
+const noPhaseLabel = () => uiI18n.t('provenanceTree.other');
 
 export function docProvenance(
   stageRows: IntentStageRow[],
@@ -91,7 +92,7 @@ export function docProvenance(
       stageId,
       stageLabel: stageId ? humanizeStageId(stageId) : null,
       stageOrder: row?.order ?? -1,
-      phaseLabel: phasePath ? phaseNameOf(phasePath) : NO_PHASE_LABEL,
+      phaseLabel: phasePath ? phaseNameOf(phasePath) : noPhaseLabel(),
       phasePath: phasePath ?? NO_PHASE_PATH,
       unitSlug: row?.unitSlug ?? a.unitSlug ?? null,
       sectionIndex: row?.sectionIndex ?? a.sectionIndex ?? null,

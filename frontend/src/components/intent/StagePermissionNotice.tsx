@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { ShieldUser, UsersRound } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
 import { isNativeIntent } from '@/lib/nativeIntent';
@@ -20,10 +22,13 @@ export function StagePermissionNotice({
   review?: boolean;
   stageLabel?: string | null;
 }) {
+  const { t } = useTranslation();
   const { projectId, intentId, enforceStageRoles, stageAccessLoading, detail } = useIntent();
   // A native intent has no stages to list responsibilities for.
   const native = isNativeIntent(detail?.intent);
-  const noun = review ? 'feedback' : 'answers';
+  const noun = review
+    ? uiI18n.t('stagePermissionNotice.feedback')
+    : uiI18n.t('questionEditor.answers');
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       {stageLabel && (
@@ -35,28 +40,31 @@ export function StagePermissionNotice({
       <span>
         {!access
           ? stageAccessLoading
-            ? 'Checking stage permissions…'
-            : 'Stage permissions unavailable.'
+            ? t('stagePermissionNotice.checkingStagePermissions')
+            : t('stagePermissionNotice.stagePermissionsUnavailable')
           : access.decide
             ? review
-              ? 'You can make this decision.'
-              : 'You can edit and submit answers.'
+              ? t('stagePermissionNotice.youCanMakeThisDecision')
+              : t('stagePermissionNotice.youCanEditAndSubmitAnswers')
             : access.edit
-              ? `You can edit ${noun}.`
-              : 'You have read-only access to this stage.'}
+              ? t('stagePermissionNotice.youCanEditNoun', { noun })
+              : t('stagePermissionNotice.youHaveReadOnlyAccessToThis')}
       </span>
       <Popover>
-        <PopoverTrigger aria-label="Who can act?" title="Who can act?">
+        <PopoverTrigger
+          aria-label={t('stagePermissionNotice.whoCanAct')}
+          title={t('stagePermissionNotice.whoCanAct')}
+        >
           <ShieldUser size={16} />
         </PopoverTrigger>
         <PopoverContent className="w-80 space-y-3">
           {enforceStageRoles === false && <StageRoleEnforcementOffNotice />}
           {enforceStageRoles !== false && !stage && access && (
-            <p>No roles are configured. Space Owners and Members can edit and decide.</p>
+            <p>{t('stagePermissionNotice.noRolesAreConfiguredSpaceOwnersAnd')}</p>
           )}
           {stage &&
             (stage.reason === 'unmapped' ? (
-              <p>No roles are configured. Space Owners and Members can edit and decide.</p>
+              <p>{t('stagePermissionNotice.noRolesAreConfiguredSpaceOwnersAnd')}</p>
             ) : (
               <>
                 <table className="w-full border text-left text-sm">
@@ -64,31 +72,30 @@ export function StagePermissionNotice({
                     {(['decisionMakers', 'contributors'] as const).map((key) => (
                       <tr className="border-b" key={key}>
                         <th className="p-2">
-                          {key === 'decisionMakers' ? 'Decision Makers' : 'Contributors'}
+                          {key === 'decisionMakers'
+                            ? t('stageResponsibilitiesFields.decisionMakers')
+                            : t('stageResponsibilitiesFields.contributors')}
                           <small className="block font-normal">
                             {key === 'decisionMakers'
                               ? review
-                                ? 'Can edit feedback and decide'
-                                : 'Can edit and submit answers'
-                              : `Can edit ${noun}`}
+                                ? t('stagePermissionNotice.canEditFeedbackAndDecide')
+                                : t('stagePermissionNotice.canEditAndSubmitAnswers')
+                              : t('stagePermissionNotice.canEditNoun', { noun })}
                           </small>
                         </th>
                         <td className="p-2">
                           {stage[key].map((p) => p.name || p.email || p.userId).join(', ') ||
-                            'None'}
+                            t('common.none')}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
                 {stage.reason === 'contributors' && (
-                  <p>No current member has a Decision Maker role. Contributors can decide.</p>
+                  <p>{t('stagePermissionNotice.noCurrentMemberHasADecisionMaker')}</p>
                 )}
                 {stage.reason === 'owners' && (
-                  <p>
-                    No current member has a Decision Maker or Contributor role. Space Owners can
-                    decide.
-                  </p>
+                  <p>{t('stagePermissionNotice.noCurrentMemberHasADecisionMaker2')}</p>
                 )}
               </>
             ))}
@@ -96,10 +103,10 @@ export function StagePermissionNotice({
             <Dialog>
               <DialogTrigger className="flex items-center gap-2">
                 <UsersRound size={16} />
-                Stage responsibilities
+                {t('stageResponsibilitiesFields.stageResponsibilities')}
               </DialogTrigger>
               <DialogContent className="max-h-[80vh] overflow-auto sm:max-w-4xl">
-                <DialogTitle>Stage responsibilities</DialogTitle>
+                <DialogTitle>{t('stageResponsibilitiesFields.stageResponsibilities')}</DialogTitle>
                 <StageResponsibilitiesTable projectId={projectId} intentId={intentId} />
               </DialogContent>
             </Dialog>

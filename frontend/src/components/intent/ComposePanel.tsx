@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Composer panel — start a composer session for the DRAFT (front mode from
 // the shared draft text, report mode from an uploaded analysis report) and
 // render its outcome. The proposal is DATA: "Apply" writes it into the SHARED
@@ -55,14 +57,21 @@ const proposedSettingRows = (proposal: NonNullable<ComposeSession['proposal']>) 
 const summaryLine = (s: NonNullable<ComposeSession['validation']>['summary']) => {
   if (!s) return null;
   const parts = [
-    `Runs ${s.executedStages} of ${s.totalStages} stages`,
-    `${s.approvalGates} approval gate${s.approvalGates === 1 ? '' : 's'}`,
+    uiI18n.t('composePanel.runsExecutedStagesOfTotalStagesStages', {
+      executedStages: s.executedStages,
+      totalStages: s.totalStages,
+    }),
+    uiI18n.t('quantities.approvalGate', { count: s.approvalGates }),
   ];
-  if (s.perUnitStages > 0) parts.push(`${s.perUnitStages} fan out per unit of work`);
+  if (s.perUnitStages > 0)
+    parts.push(
+      uiI18n.t('composePanel.perunitstagesFanOutPerUnitOfWork', { perUnitStages: s.perUnitStages }),
+    );
   return parts.join(' · ');
 };
 
 export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply }: Props) {
+  const { t } = useTranslation();
   const [sessions, setSessions] = useState<ComposeSession[]>([]);
   const [instructions, setInstructions] = useState('');
   const [busy, setBusy] = useState(false);
@@ -108,7 +117,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
       setSessions((prev) => [...prev, session]);
       setAppliedId(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Compose failed');
+      setError(e instanceof Error ? e.message : t('composePanel.composeFailed'));
     } finally {
       setBusy(false);
     }
@@ -124,10 +133,11 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
         headers: { 'Content-Type': 'application/json' },
         body: await file.text(),
       });
-      if (!put.ok) throw new Error(`report upload failed (${put.status})`);
+      if (!put.ok)
+        throw new Error(uiI18n.t('composePanel.reportUploadFailedStatus', { status: put.status }));
       await startCompose({ reportKey: key });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Report upload failed');
+      setError(e instanceof Error ? e.message : t('composePanel.reportUploadFailed'));
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -139,10 +149,10 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
       <div className="space-y-1">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-muted-foreground" />
-          <Label className="text-sm font-medium">Compose with AI</Label>
+          <Label className="text-sm font-medium">{t('composePanel.composeWithAI')}</Label>
         </div>
         <p className="text-xs text-muted-foreground">
-          Agent will evaluate and propose most appropriate stages for this intent
+          {t('composePanel.agentWillEvaluateAndProposeMostAppropriate')}
         </p>
       </div>
 
@@ -150,7 +160,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
         <Input
           value={instructions}
           onChange={(e) => setInstructions(e.target.value)}
-          placeholder="Optional steering, e.g. keep it lean, no infra changes…"
+          placeholder={t('composePanel.optionalSteeringEGKeepItLean')}
           className="text-sm"
           disabled={disabled || !agentCli || busy || pending}
           data-testid="compose-instructions"
@@ -171,7 +181,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
           variant="outline"
           onClick={() => fileRef.current?.click()}
           disabled={disabled || !agentCli || busy || pending || uploading}
-          title="Compose from an analysis report (JSON, e.g. a scanner export)"
+          title={t('composePanel.composeFromAnAnalysisReportJSONE')}
           data-testid="compose-report"
         >
           {uploading ? (
@@ -188,7 +198,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
           data-testid="compose-start"
         >
           {busy || pending ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : null}
-          {pending ? 'Composing…' : 'Compose'}
+          {pending ? t('composePanel.composing') : t('navigation.compose')}
         </Button>
       </div>
 
@@ -204,8 +214,9 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
           className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs"
           data-testid="compose-failed"
         >
-          <span className="font-medium text-destructive">Compose failed:</span>{' '}
-          {latest.failureReason ?? 'unknown reason'} — refine the prompt or steer and retry.
+          <span className="font-medium text-destructive">{t('composePanel.composeFailed2')}</span>{' '}
+          {latest.failureReason ?? uiI18n.t('common.unknownReason')}{' '}
+          {t('composePanel.refineThePromptOrSteerAndRetry')}
         </div>
       )}
 
@@ -217,17 +228,17 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
           <div className="flex items-center gap-2 text-sm">
             <span className="font-medium">
               {latest.proposal.mode === 'matched'
-                ? `Proposed scope: ${latest.proposal.scope}`
-                : `Proposed custom grid: ${latest.proposal.scope}`}
+                ? t('composePanel.proposedScopeScope', { scope: latest.proposal.scope })
+                : t('composePanel.proposedCustomGridScope', { scope: latest.proposal.scope })}
             </span>
             {latest.source === 'match' && (
               <span className="text-[10px] uppercase tracking-wide rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-                keyword match
+                {t('composePanel.keywordMatch')}
               </span>
             )}
             {typeof latest.proposal.confidence === 'number' && latest.source !== 'match' && (
               <span className="text-xs text-muted-foreground">
-                confidence {Math.round(latest.proposal.confidence * 100)}%
+                {t('composePanel.confidence')} {Math.round(latest.proposal.confidence * 100)}%
               </span>
             )}
           </div>
@@ -238,7 +249,7 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
           )}
           {proposedSettingRows(latest.proposal).length > 0 && (
             <div className="space-y-1" data-testid="proposal-settings">
-              <p className="text-xs font-medium">Proposed AI-DLC settings</p>
+              <p className="text-xs font-medium">{t('composePanel.proposedAIDLCSettings')}</p>
               <ul className="text-xs text-muted-foreground space-y-0.5">
                 {proposedSettingRows(latest.proposal).map((row) => (
                   <li key={row.name}>
@@ -246,15 +257,19 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
                       {row.name}: {row.value}
                     </span>
                     {row.choosable
-                      ? ' — applied to this intent when you accept'
-                      : ' — kept as the scope sets it; this setting is not per-intent here'}
+                      ? uiI18n.t('composePanel.appliedToThisIntentWhenYouAccept')
+                      : uiI18n.t('composePanel.keptAsTheScopeSetsItThis')}
                   </li>
                 ))}
               </ul>
               {latest.proposal.baseScope && (
                 <p className="text-xs text-muted-foreground">
-                  Base scope: {latest.proposal.baseScope}
-                  {latest.proposal.creationDepth ? ` · depth ${latest.proposal.creationDepth}` : ''}
+                  {t('composePanel.baseScope')} {latest.proposal.baseScope}
+                  {latest.proposal.creationDepth
+                    ? uiI18n.t('composePanel.depthCreationDepth', {
+                        creationDepth: latest.proposal.creationDepth,
+                      })
+                    : ''}
                 </p>
               )}
             </div>
@@ -273,8 +288,13 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
                 const s = latest.validation!.summary;
                 const excluded = s ? s.totalStages - s.executedStages : 0;
                 return excluded > 0
-                  ? `${excluded} stage${excluded === 1 ? ' is' : 's are'} intentionally excluded from this scope (${latest.proposal.scope}) and their outputs won't exist.`
-                  : `Some stages are intentionally excluded from this scope (${latest.proposal.scope}) and their outputs won't exist.`;
+                  ? uiI18n.t('quantities.excludedStages', {
+                      count: excluded,
+                      scope: latest.proposal.scope,
+                    })
+                  : t('composePanel.someStagesAreIntentionallyExcludedFromThis', {
+                      scope: latest.proposal.scope,
+                    });
               })()}
             </p>
           )}
@@ -298,14 +318,14 @@ export function ComposePanel({ projectId, intentId, agentCli, disabled, onApply 
             >
               {appliedId === latest.composeId ? (
                 <>
-                  <Check className="h-3.5 w-3.5 mr-1" /> Applied
+                  <Check className="h-3.5 w-3.5 mr-1" /> {t('composePanel.applied')}
                 </>
               ) : (
-                'Apply proposal'
+                t('composePanel.applyProposal')
               )}
             </Button>
             <span className="text-[11px] text-muted-foreground">
-              Applying only updates this draft — review and press Start when ready.
+              {t('composePanel.applyingOnlyUpdatesThisDraftReviewAnd')}
             </span>
           </div>
         </div>

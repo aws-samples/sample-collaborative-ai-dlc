@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { api } from './api';
 import {
   gitInstanceForRepo,
@@ -67,48 +68,67 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
     {
       authType: 'github-app',
       label: 'GitHub App',
-      description:
-        'Uses the platform GitHub App installation. No personal GitHub connection needed.',
+      get description() {
+        return uiI18n.t('wizard.appHint');
+      },
       requiresDelegationConfirmation: false,
     },
     {
       authType: 'github-oauth',
-      label: 'My GitHub OAuth identity',
-      description: 'The space delegates your personal connection for repository access.',
+      get label() {
+        return uiI18n.t('wizard.personal');
+      },
+      get description() {
+        return uiI18n.t('wizard.delegate');
+      },
       requiresDelegationConfirmation: true,
     },
   ],
   gitlab: [
     {
       authType: 'gitlab-oauth',
-      label: 'Delegated GitLab OAuth',
-      description: 'The space delegates your personal GitLab connection for repository access.',
+      get label() {
+        return uiI18n.t('sourceControl.delegatedGitLabOAuth');
+      },
+      get description() {
+        return uiI18n.t('sourceControl.theSpaceDelegatesYourPersonalGitLabConnection');
+      },
       requiresDelegationConfirmation: true,
     },
   ],
   bitbucket: [
     {
       authType: 'bitbucket-oauth',
-      label: 'Delegated Bitbucket OAuth',
-      description: 'The space delegates your personal Bitbucket connection for repository access.',
+      get label() {
+        return uiI18n.t('sourceControl.delegatedBitbucketOAuth');
+      },
+      get description() {
+        return uiI18n.t('sourceControl.theSpaceDelegatesYourPersonalBitbucketConnection');
+      },
       requiresDelegationConfirmation: true,
     },
   ],
   'azure-devops': [
     {
       authType: 'azure-devops-oauth',
-      label: 'Delegated Azure Repos OAuth',
-      description:
-        'The space delegates your personal Azure Repos connection for repository access.',
+      get label() {
+        return uiI18n.t('sourceControl.delegatedAzureReposOAuth');
+      },
+      get description() {
+        return uiI18n.t('sourceControl.theSpaceDelegatesYourPersonalAzureRepos');
+      },
       requiresDelegationConfirmation: true,
     },
   ],
   codecommit: [
     {
       authType: 'codecommit-role',
-      label: 'Platform CodeCommit connection',
-      description:
-        'Managed by your platform admin; assumed per request with a session policy scoped to the repository. No personal connection, no OAuth app.',
+      get label() {
+        return uiI18n.t('sourceControl.platformCodeCommitConnection');
+      },
+      get description() {
+        return uiI18n.t('sourceControl.managedByYourPlatformAdminAssumedPer');
+      },
       requiresDelegationConfirmation: false,
     },
   ],

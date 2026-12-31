@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router';
 import { cn } from '@/lib/utils';
@@ -25,28 +27,36 @@ const STATUS_CONFIG: Record<
     icon: Loader2,
     borderClass: 'border-agent-running/25',
     bgClass: 'bg-agent-running/[0.04] shadow-[0_12px_32px_rgba(59,130,246,0.06)]',
-    label: 'Running',
+    get label() {
+      return uiI18n.t('status.running');
+    },
     color: 'text-agent-running',
   },
   waiting: {
     icon: MessageCircleQuestion,
     borderClass: 'border-agent-waiting/25',
     bgClass: 'bg-agent-waiting/[0.04]',
-    label: 'Waiting',
+    get label() {
+      return uiI18n.t('status.waiting');
+    },
     color: 'text-agent-waiting',
   },
   passed: {
     icon: CheckCircle2,
     borderClass: 'border-border',
     bgClass: 'bg-background/70',
-    label: 'Succeeded',
+    get label() {
+      return uiI18n.t('intentStatusCards.succeeded');
+    },
     color: 'text-agent-success',
   },
   failed: {
     icon: XCircle,
     borderClass: 'border-border',
     bgClass: 'bg-background/70',
-    label: 'Failed',
+    get label() {
+      return uiI18n.t('work.failed');
+    },
     color: 'text-agent-error',
   },
 };
@@ -54,11 +64,11 @@ const STATUS_CONFIG: Record<
 function formatAgo(dateStr: string | null): string {
   if (!dateStr) return '';
   const mins = Math.floor((Date.now() - new Date(dateStr).getTime()) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return uiI18n.t('time.now');
+  if (mins < 60) return uiI18n.t('agentStatusCards.minsMAgo', { mins });
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
+  if (hrs < 24) return uiI18n.t('agentStatusCards.hrsHAgo', { hrs });
+  return uiI18n.t('time.days', { value: Math.floor(hrs / 24) });
 }
 
 function sortByIntentStatus(a: ProjectWithSprint, b: ProjectWithSprint): number {
@@ -69,6 +79,7 @@ function sortByIntentStatus(a: ProjectWithSprint, b: ProjectWithSprint): number 
 }
 
 export function IntentStatusCards({ items }: IntentStatusCardsProps) {
+  const { t } = useTranslation();
   const visible = useMemo(
     () =>
       items
@@ -84,7 +95,7 @@ export function IntentStatusCards({ items }: IntentStatusCardsProps) {
   return (
     <div>
       <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-        V2 Intents
+        {t('intentStatusCards.v2Intents')}
       </h3>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
         {visible.map(({ project, latestIntent }) => {
@@ -132,7 +143,7 @@ export function IntentStatusCards({ items }: IntentStatusCardsProps) {
                     </div>
                     <div className="mt-1.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                       {isActive
-                        ? 'Live now'
+                        ? t('agentStatusCards.liveNow')
                         : `${cfg.label} · ${formatAgo(latestIntent.completedAt ?? latestIntent.updatedAt)}`}
                     </div>
                   </div>
@@ -163,7 +174,7 @@ export function IntentStatusCards({ items }: IntentStatusCardsProps) {
                   )}
                   {latestIntent.createdAt && (
                     <span className="text-[10px] text-muted-foreground/60">
-                      created {formatAgo(latestIntent.createdAt)}
+                      {t('intentStatusCards.created')} {formatAgo(latestIntent.createdAt)}
                     </span>
                   )}
                 </div>

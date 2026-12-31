@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { getNodeCfg } from './graphTypes';
@@ -15,16 +16,17 @@ export function GraphLegend({
   typeFilters,
   onToggleTypeFilter,
 }: GraphLegendProps) {
+  const { t } = useTranslation();
   const types = [...presentTypes].filter((type) => (typeCounts[type] || 0) > 0);
   return (
     <div className="absolute bottom-3 left-3 z-10">
       <Card className="bg-background/90 shadow-lg backdrop-blur-sm">
         <div className="border-b px-2.5 py-1.5">
           <span className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Legend
+            {t('graphLegend.legend')}
           </span>
         </div>
-        <CardContent role="group" aria-label="Legend" className="space-y-0.5 p-2">
+        <CardContent role="group" aria-label={t('graphLegend.legend')} className="space-y-0.5 p-2">
           {types.map((type) => {
             const cfg = getNodeCfg(type);
             const count = typeCounts[type] || 0;

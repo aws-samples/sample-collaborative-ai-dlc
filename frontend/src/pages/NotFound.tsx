@@ -1,9 +1,11 @@
+import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router';
 import { Compass } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 
 export default function NotFound() {
+  const { t } = useTranslation();
   const { pathname } = useLocation();
 
   return (
@@ -11,10 +13,10 @@ export default function NotFound() {
       <EmptyState
         icon={Compass}
         headingLevel={1}
-        title="This page doesn't exist"
+        title={t('notFound.thisPageDoesnTExist')}
         description={
           <>
-            The address may be mistyped, or the page may have moved.
+            {t('notFound.theAddressMayBeMistypedOrThe')}
             <code className="mt-2 block break-all font-mono text-xs text-foreground/80">
               {pathname}
             </code>
@@ -22,7 +24,7 @@ export default function NotFound() {
         }
         action={
           <Button asChild>
-            <Link to="/dashboard">Go to Spaces</Link>
+            <Link to="/dashboard">{t('notFound.goToSpaces')}</Link>
           </Button>
         }
       />

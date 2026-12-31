@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 export function uploadAttachment(
   upload: { url: string; fields: Record<string, string> },
   file: File,
@@ -19,12 +20,16 @@ export function uploadAttachment(
     });
     request.addEventListener('load', () =>
       finish(
-        request.status >= 200 && request.status < 300 ? undefined : new Error('File upload failed'),
+        request.status >= 200 && request.status < 300
+          ? undefined
+          : new Error(uiI18n.t('useGateAttachments.fileUploadFailed')),
       ),
     );
-    request.addEventListener('error', () => finish(new Error('File upload failed')));
+    request.addEventListener('error', () =>
+      finish(new Error(uiI18n.t('useGateAttachments.fileUploadFailed'))),
+    );
     request.addEventListener('abort', () =>
-      finish(new DOMException('Upload cancelled', 'AbortError')),
+      finish(new DOMException(uiI18n.t('attachment-upload.uploadCancelled'), 'AbortError')),
     );
     signal.addEventListener('abort', abort, { once: true });
     const form = new FormData();

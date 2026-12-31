@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next';
+import { uiI18n } from '@/lib/i18n';
 // Tier-model overrides — the shared compact editor for the agent tier → model
 // configuration (services/projects.ts TierModels). Rendered collapsed inside
 // the Admin Default Models card (global config) and the project Agent tab
@@ -32,10 +34,40 @@ const MODEL_DEFAULT_SENTINEL = '__default__';
 
 // The rows the editor exposes (fallback is legacy-only, see header).
 export const TIER_MODEL_ROWS: { row: TierModelRow; label: string; description: string }[] = [
-  { row: 'judgment', label: 'Judgment', description: 'architect, developer, design, …' },
-  { row: 'balanced', label: 'Balanced', description: 'reviewer agents' },
-  { row: 'templated', label: 'Templated', description: 'delivery, operations, pipeline' },
-  { row: 'quorum', label: 'Quorum', description: 'discussion + edit assists' },
+  {
+    row: 'judgment',
+    get label() {
+      return uiI18n.t('tierModelsSection.judgment');
+    },
+    get description() {
+      return uiI18n.t('tierModelsSection.judgmentHint');
+    },
+  },
+  {
+    row: 'balanced',
+    get label() {
+      return uiI18n.t('tierModelsSection.balanced');
+    },
+    get description() {
+      return uiI18n.t('tierModelsSection.reviewerAgents');
+    },
+  },
+  {
+    row: 'templated',
+    get label() {
+      return uiI18n.t('tierModelsSection.templated');
+    },
+    get description() {
+      return uiI18n.t('tierModelsSection.templateHint');
+    },
+  },
+  {
+    row: 'quorum',
+    label: 'Quorum',
+    get description() {
+      return uiI18n.t('tierModelsSection.discussionEditAssists');
+    },
+  },
 ];
 
 // Drop empty strings so change detection and save payloads stay canonical.
@@ -73,9 +105,11 @@ interface Props {
 // Short display name for an inherited model id (the id's last path segment,
 // truncated) so the placeholder stays readable inside a narrow cell.
 const inheritLabel = (model?: string) => {
-  if (!model) return 'Default';
+  if (!model) return uiI18n.t('intentConfigurationDialog.default');
   const short = model.split('/').pop() ?? model;
-  return `Default (${short.length > 28 ? `${short.slice(0, 27)}…` : short})`;
+  return uiI18n.t('tierModelsSection.defaultValue', {
+    value: short.length > 28 ? `${short.slice(0, 27)}…` : short,
+  });
 };
 
 export function TierModelsSection({
@@ -88,6 +122,7 @@ export function TierModelsSection({
   idPrefix,
   inheritedModels = {},
 }: Props) {
+  const { t: translate } = useTranslation();
   const setCell = (row: TierModelRow, cli: RuntimeModelCli, model: string) => {
     onChange({ ...value, [row]: { ...value[row], [cli]: model } });
   };
@@ -128,7 +163,12 @@ export function TierModelsSection({
                 const optionIds = new Set(options.map((o) => o.id));
                 const extraOption: AgentModel[] =
                   current && !optionIds.has(current)
-                    ? [{ id: current, name: `${current} (custom)` }]
+                    ? [
+                        {
+                          id: current,
+                          name: translate('defaultModelsCard.currentCustom', { current }),
+                        },
+                      ]
                     : [];
                 const cellId = `${idPrefix}-tier-model-${row}-${cli}`;
                 const placeholder = inheritLabel(inheritedModels[cli]);

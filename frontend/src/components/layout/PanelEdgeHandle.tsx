@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useId, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -145,7 +147,8 @@ export function PanelEdgeHandle({
   // The chevron points where the panel's edge will travel.
   const pointsLeft = side === 'left' ? open : !open;
   const Chevron = pointsLeft ? ChevronLeft : ChevronRight;
-  const label = `${open ? 'Hide' : 'Show'} ${name}`;
+  const { t } = useTranslation();
+  const label = t(open ? 'shell.hide' : 'shell.show', { name });
   // The grip is a button that folds the panel: nothing about it says that the
   // arrow keys resize, so its tooltip and its description do.
   const keyResizable = !drawer && open && onResizeKey !== undefined;
@@ -210,7 +213,7 @@ export function PanelEdgeHandle({
       )}
       {keyResizable && (
         <span id={resizeHintId} hidden>
-          The left and right arrow keys resize the panel.
+          {t('panelEdgeHandle.arrowKeysResize')}
         </span>
       )}
       <Tooltip>
@@ -279,7 +282,7 @@ export function PanelEdgeHandle({
           </span>
           {keyResizable && (
             <span className="mt-1 flex items-center justify-between gap-2">
-              Resize
+              {t('panelEdgeHandle.resize')}
               <kbd aria-hidden="true" className={KBD_CLASS}>
                 ← →
               </kbd>
@@ -338,7 +341,7 @@ export function PanelEdgeDivider({
         aria-valuenow={width}
         aria-valuemin={minWidth}
         aria-valuemax={maxWidth}
-        aria-valuetext={`${width} pixels`}
+        aria-valuetext={uiI18n.t('shell.pixels', { width })}
         tabIndex={0}
         onPointerDown={(event) => event.button === 0 && onResizeStart(event)}
         onKeyDown={onResizeKey}

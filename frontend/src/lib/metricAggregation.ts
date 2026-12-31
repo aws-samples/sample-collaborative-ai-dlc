@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Metric aggregation — the single source of truth for how a metric key folds
 // across samples. The runtime emits a free-form numeric bag per sample
 // (`tokensInput`, `tokensOutput`, `contextWindowPct`, ...); some keys are
@@ -115,11 +116,11 @@ export function formatCost(amount: number, currency = 'USD'): string {
 // Milliseconds as a human latency: 850 → "850ms", 2400 → "2.4s", 95000 → "1m 35s".
 export function formatMillis(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '—';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 1000) return uiI18n.t('duration.millis', { ms: Math.round(ms) });
   const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(1)}s`;
+  if (s < 60) return uiI18n.t('agentStreamPanel.sS', { s: s.toFixed(1) });
   const m = Math.floor(s / 60);
-  return `${m}m ${Math.round(s % 60)}s`;
+  return uiI18n.t('agentStreamPanel.mMRemS', { m, rem: Math.round(s % 60) });
 }
 
 // A metric sample as summarizeCost needs it: its bag, the stage it belongs to,

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Read-only deployment context for the Platform Admin page: which hostname this
 // installation is canonically reachable on, plus environment and region.
 //
@@ -17,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import { appOrigin, isNonCanonicalOrigin } from '@/lib/appOrigin';
 
 export function DeploymentInfoCard() {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
 
   const origin = appOrigin();
@@ -35,7 +38,7 @@ export function DeploymentInfoCard() {
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
         <span className="flex items-center gap-2 text-muted-foreground">
           <Globe className="h-3.5 w-3.5" />
-          Deployment
+          {t('deploymentInfoCard.deployment')}
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
           <code className="truncate font-mono text-[11px] text-foreground">{origin}</code>
@@ -44,7 +47,7 @@ export function DeploymentInfoCard() {
             size="icon"
             className="h-5 w-5 shrink-0"
             onClick={handleCopy}
-            title="Copy application URL"
+            title={t('deploymentInfoCard.copyApplicationURL')}
           >
             {copied ? (
               <Check className="h-3 w-3 text-agent-success" />
@@ -55,12 +58,14 @@ export function DeploymentInfoCard() {
         </span>
         {environment && (
           <span className="text-muted-foreground">
-            Environment <span className="font-medium text-foreground">{environment}</span>
+            {t('wizard.environment')}{' '}
+            <span className="font-medium text-foreground">{environment}</span>
           </span>
         )}
         {region && (
           <span className="text-muted-foreground">
-            Region <span className="font-medium text-foreground">{region}</span>
+            {t('codeCommitSourceControlCard.region')}{' '}
+            <span className="font-medium text-foreground">{region}</span>
           </span>
         )}
       </div>
@@ -68,16 +73,16 @@ export function DeploymentInfoCard() {
         <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
           <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0" />
           <span>
-            You are browsing <code className="font-mono">{window.location.origin}</code>, which is
-            not this deployment&apos;s canonical hostname. OAuth callback URLs shown below use the
-            canonical hostname, which is what the providers must be configured with.
+            {t('deploymentInfoCard.youAreBrowsing')}{' '}
+            <code className="font-mono">{window.location.origin}</code>
+            {t('deploymentInfoCard.whichIsNotThisDeploymentSCanonical')}
           </span>
         </p>
       )}
       <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-        The hostname is configured in Terraform via <code className="font-mono">app_domain</code>.
-        Changing it requires a redeploy, and the OAuth callback URL must be updated in each
-        provider.
+        {t('deploymentInfoCard.theHostnameIsConfiguredInTerraformVia')}{' '}
+        <code className="font-mono">app_domain</code>
+        {uiI18n.t('deploymentInfoCard.changingItRequiresARedeployAndThe')}
       </p>
     </div>
   );

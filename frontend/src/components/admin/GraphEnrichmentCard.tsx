@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Graph enrichment card — the derive-time LLM summary toggle. When enabled,
 // each approved artifact gets ONE bounded one-shot summary call through the
 // already-configured agent CLI (same credentials/model selection as stage
@@ -19,6 +20,7 @@ import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveSta
 type Mode = 'off' | 'llm';
 
 export function GraphEnrichmentCard() {
+  const { t } = useTranslation();
   const [savedMode, setSavedMode] = useState<Mode>('off');
   const [mode, setMode] = useState<Mode>('off');
   const [loading, setLoading] = useState(true);
@@ -56,8 +58,8 @@ export function GraphEnrichmentCard() {
   return (
     <SettingsCard
       icon={<Sparkles />}
-      title="Graph Enrichment"
-      description="Optional LLM summaries (gist + key claims) on derived graph nodes, generated after each approved artifact."
+      title={t('graphEnrichmentCard.graphEnrichment')}
+      description={t('graphEnrichmentCard.optionalLLMSummariesGistKeyClaimsOn')}
     >
       {loading ? (
         <Skeleton className="h-9 w-full" />
@@ -66,12 +68,10 @@ export function GraphEnrichmentCard() {
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
               <label htmlFor="graph-enrichment-switch" className="text-xs font-medium">
-                LLM summaries on derived artifacts
+                {t('graphEnrichmentCard.llmSummariesOnDerivedArtifacts')}
               </label>
               <p className="text-[11px] text-muted-foreground">
-                One bounded call per approved artifact via the configured agent CLI — adds model
-                cost, never changes graph topology. Applies to intents created after saving; spend
-                and impact show up in each intent&apos;s Audit view.
+                {t('graphEnrichmentCard.oneBoundedCallPerApprovedArtifactVia')}
               </p>
             </div>
             <Switch
@@ -84,7 +84,7 @@ export function GraphEnrichmentCard() {
             onClick={save}
             disabled={mode === savedMode}
             saving={saving}
-            label="Save Enrichment"
+            label={t('graphEnrichmentCard.saveEnrichment')}
             result={saveResult}
           />
         </div>

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // The bell of the app header: the unread count of the signed-in person and
 // the panel with their most recent notifications.
 
@@ -14,6 +15,7 @@ import { NotificationList } from './NotificationList';
 import { NotificationThreadOpener } from './NotificationThreadOpener';
 
 export function NotificationBell() {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const titleId = useId();
   // A failed refresh keeps the last count: the header shows no error.
@@ -35,7 +37,9 @@ export function NotificationBell() {
                 size="icon"
                 className="relative h-7 w-7"
                 aria-label={
-                  unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'
+                  unreadCount > 0
+                    ? t('notifications.unreadLabel', { unreadCount })
+                    : t('navigation.notifications')
                 }
                 data-testid="notification-bell"
               >
@@ -52,7 +56,7 @@ export function NotificationBell() {
               </Button>
             </PopoverTrigger>
           </TooltipTrigger>
-          <TooltipContent>Notifications</TooltipContent>
+          <TooltipContent>{t('navigation.notifications')}</TooltipContent>
         </Tooltip>
         <PopoverContent
           align="end"
@@ -63,7 +67,7 @@ export function NotificationBell() {
           <NotificationList
             title={
               <h2 id={titleId} className="text-sm font-semibold">
-                Notifications
+                {t('navigation.notifications')}
               </h2>
             }
             onNavigate={close}
@@ -75,7 +79,7 @@ export function NotificationBell() {
               onClick={close}
               className="inline-flex min-h-6 items-center rounded-sm text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              View all notifications
+              {t('notifications.all')}
             </Link>
           </div>
         </PopoverContent>

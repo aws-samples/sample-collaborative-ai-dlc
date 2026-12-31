@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next';
+import { uiI18n } from '@/lib/i18n';
 import { useState, type ReactNode, type RefObject } from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
 import { cn } from '@/lib/utils';
@@ -30,13 +32,14 @@ export function GraphNodePanel({
   onSelectNode,
   headingRef,
 }: GraphNodePanelProps) {
+  const { t } = useTranslation();
   const cfg = getNodeCfg(selectedNodeData.type);
   const Icon = cfg.icon;
   const nodeEdges = edges.filter((e) => e.source === selectedNode || e.target === selectedNode);
 
   return (
     <section
-      aria-label={`${cfg.label} details`}
+      aria-label={t('graphNodePanel.typeDetails', { type: cfg.label })}
       // A sheet from the bottom on a phone. From `md` a card on the canvas: it
       // keeps the 24 px gutter of the app shell free, where the grip of the
       // activity panel stands.
@@ -55,7 +58,7 @@ export function GraphNodePanel({
             size="icon"
             className="-mr-2 -mt-1 h-7 w-7 shrink-0"
             onClick={() => onSelectNode(null)}
-            aria-label="Close node details"
+            aria-label={t('graphNodePanel.closeNodeDetails')}
           >
             <X className="h-3.5 w-3.5" />
           </Button>
@@ -74,8 +77,7 @@ export function GraphNodePanel({
         <div className="space-y-5 p-4">
           {SHARED_KNOWLEDGE_TYPES.has(selectedNodeData.type) && (
             <p className="rounded-md border border-dashed bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              Shared team knowledge, available to this intent. Availability does not mean the intent
-              recorded a relationship to it.
+              {uiI18n.t('graphNodePanel.sharedTeamKnowledgeNote')}
             </p>
           )}
 
@@ -113,15 +115,21 @@ function RelatedRecords({
   if (!edges.length) {
     return (
       <div>
-        <h3 className="text-xs font-semibold text-muted-foreground">Relations</h3>
-        <p className="mt-1 text-xs text-muted-foreground">No relations in this view.</p>
+        <h3 className="text-xs font-semibold text-muted-foreground">
+          {uiI18n.t('graphNodePanel.relations')}
+        </h3>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {uiI18n.t('graphNodePanel.noRelationsInThisView')}
+        </p>
       </div>
     );
   }
   const remaining = edges.length - limit;
   return (
     <div>
-      <h3 className="text-xs font-semibold text-muted-foreground">Relations</h3>
+      <h3 className="text-xs font-semibold text-muted-foreground">
+        {uiI18n.t('graphNodePanel.relations')}
+      </h3>
       <div className="mt-2 space-y-0.5">
         {edges.slice(0, limit).map((edge, index) => {
           const outgoing = edge.source === selectedId;
@@ -135,7 +143,10 @@ function RelatedRecords({
               key={index}
               className="group flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => onSelect(other.id)}
-              aria-label={`${outgoing ? 'Leads to' : 'Comes from'}: ${relation}: ${other.label} (${config.label})`}
+              aria-label={uiI18n.t(
+                outgoing ? 'graphNodePanel.leadsToRelation' : 'graphNodePanel.comesFromRelation',
+                { relation, label: other.label, type: config.label },
+              )}
             >
               <span
                 className="h-2.5 w-2.5 shrink-0 rounded"
@@ -163,7 +174,7 @@ function RelatedRecords({
           className="px-2"
           onClick={() => setLimit((value) => value + 10)}
         >
-          Show {remaining} more {remaining === 1 ? 'relation' : 'relations'}
+          {uiI18n.t('graphNodePanel.showMoreRelations', { count: remaining })}
         </Button>
       )}
       {limit > RELATIONSHIP_PAGE_SIZE && (
@@ -173,7 +184,7 @@ function RelatedRecords({
           className="px-2"
           onClick={() => setLimit(RELATIONSHIP_PAGE_SIZE)}
         >
-          Show fewer
+          {uiI18n.t('graphNodePanel.showFewer')}
         </Button>
       )}
     </div>
@@ -208,39 +219,103 @@ const HIDDEN_TECHNICAL_KEYS = new Set([
 ]);
 const COPYABLE_KEY = /(^id$|Id$|_id$|slug|sha|ref$)/i;
 const TECHNICAL_LABELS: Record<string, string> = {
-  id: 'ID',
-  type: 'Type',
-  artifactType: 'Kind',
-  artifactId: 'Document ID',
-  graphLayer: 'Layer',
-  createdByStageInstanceId: 'Stage instance',
-  stage_instance_id: 'Stage instance',
-  createdByIntentId: 'Source intent',
-  intent_id: 'Intent ID',
-  createdAt: 'Created',
-  updatedAt: 'Updated',
-  answeredAt: 'Answered',
-  answeredBy: 'Answered by',
-  answeredByName: 'Answered by',
-  contentLength: 'Length',
-  agentRef: 'Agent',
-  entityType: 'Entity',
-  targetGateId: 'Gate',
-  targetStageId: 'Stage',
-  createdBy: 'Author',
-  createdByName: 'Author',
-  file_path: 'Path',
-  commit_ref: 'Commit',
-  head_sha: 'Head SHA',
+  get id() {
+    return 'ID';
+  },
+  get type() {
+    return uiI18n.t('graphNodePanel.type');
+  },
+  get artifactType() {
+    return uiI18n.t('graphNodePanel.kind');
+  },
+  get artifactId() {
+    return uiI18n.t('graphNodePanel.documentId');
+  },
+  get graphLayer() {
+    return uiI18n.t('graphNodePanel.layer');
+  },
+  get createdByStageInstanceId() {
+    return uiI18n.t('graphNodePanel.stageInstance');
+  },
+  get stage_instance_id() {
+    return uiI18n.t('graphNodePanel.stageInstance');
+  },
+  get createdByIntentId() {
+    return uiI18n.t('graphNodePanel.sourceIntent');
+  },
+  get intent_id() {
+    return uiI18n.t('graphNodePanel.intentId');
+  },
+  get createdAt() {
+    return uiI18n.t('graphNodePanel.created');
+  },
+  get updatedAt() {
+    return uiI18n.t('graphNodePanel.updated');
+  },
+  get answeredAt() {
+    return uiI18n.t('graphNodePanel.answered');
+  },
+  get answeredBy() {
+    return uiI18n.t('graphNodePanel.answeredBy');
+  },
+  get answeredByName() {
+    return uiI18n.t('graphNodePanel.answeredBy');
+  },
+  get contentLength() {
+    return uiI18n.t('graphNodePanel.length');
+  },
+  get agentRef() {
+    return uiI18n.t('graphNodePanel.agentLabel');
+  },
+  get entityType() {
+    return uiI18n.t('graphNodePanel.entity');
+  },
+  get targetGateId() {
+    return uiI18n.t('graphNodePanel.gate');
+  },
+  get targetStageId() {
+    return uiI18n.t('graphNodePanel.stage');
+  },
+  get createdBy() {
+    return uiI18n.t('graphNodePanel.author');
+  },
+  get createdByName() {
+    return uiI18n.t('graphNodePanel.author');
+  },
+  get file_path() {
+    return uiI18n.t('graphNodePanel.path');
+  },
+  get commit_ref() {
+    return uiI18n.t('graphNodePanel.commit');
+  },
+  get head_sha() {
+    return uiI18n.t('graphNodePanel.headSha');
+  },
   pr_url: 'URL',
-  pr_number: 'PR number',
-  unit_slug: 'Unit',
-  section_index: 'Section',
-  source_branch: 'Source branch',
-  target_branch: 'Target branch',
-  base_branch: 'Base branch',
-  file_kind: 'File kind',
-  traceability_source: 'Traced from',
+  get pr_number() {
+    return uiI18n.t('graphNodePanel.prNumber');
+  },
+  get unit_slug() {
+    return uiI18n.t('graphNodePanel.unit');
+  },
+  get section_index() {
+    return uiI18n.t('graphNodePanel.section');
+  },
+  get source_branch() {
+    return uiI18n.t('graphNodePanel.sourceBranch');
+  },
+  get target_branch() {
+    return uiI18n.t('graphNodePanel.targetBranch');
+  },
+  get base_branch() {
+    return uiI18n.t('graphNodePanel.baseBranch');
+  },
+  get file_kind() {
+    return uiI18n.t('graphNodePanel.kind');
+  },
+  get traceability_source() {
+    return uiI18n.t('graphNodePanel.tracedFrom');
+  },
 };
 
 function technicalItems(node: GraphNode): TechnicalDetailItem[] {
@@ -279,7 +354,7 @@ function LongText({ value }: { value: string }) {
       <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
         {value.slice(0, PREVIEW_LIMIT).trimEnd()}…
       </p>
-      <Disclosure variant="inline" title="Show full text" className="mt-1">
+      <Disclosure variant="inline" title={uiI18n.t('graphNodePanel.showFullText')} className="mt-1">
         <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{value}</p>
       </Disclosure>
     </div>
@@ -320,13 +395,13 @@ function Excerpt({ node }: { node: GraphNode }) {
   return (
     <div className="space-y-1">
       <section
-        aria-label="Excerpt"
+        aria-label={uiI18n.t('graphNodePanel.excerpt')}
         className="prose prose-sm dark:prose-invert line-clamp-6 max-w-none text-xs leading-relaxed prose-headings:mb-1 prose-headings:mt-2 prose-headings:text-xs prose-headings:font-semibold prose-p:my-1 prose-li:my-0"
       >
         <ArtifactMarkdown content={truncated ? excerpt.slice(0, PREVIEW_LIMIT * 2) : excerpt} />
       </section>
       {truncated && (
-        <Disclosure variant="inline" title="Show full text">
+        <Disclosure variant="inline" title={uiI18n.t('graphNodePanel.showFullText')}>
           <div className="prose prose-sm dark:prose-invert max-w-none text-xs leading-relaxed">
             <ArtifactMarkdown content={renderWikiLinks(full)} />
           </div>
@@ -359,10 +434,6 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
   return <Content node={node} />;
 }
 
-/** "3 tasks", "1 task". */
-const counted = (count: number | string, noun: string) =>
-  `${count} ${noun}${String(count) === '1' ? '' : 's'}`;
-
 function DocumentContent({ node }: { node: GraphNode }) {
   const agentRef = str(node, 'agentRef');
   const pairing = str(node, 'pairing');
@@ -373,13 +444,19 @@ function DocumentContent({ node }: { node: GraphNode }) {
       <Excerpt node={node} />
       <Facts
         items={[
-          { label: 'Applies to', value: humanizeSlug(str(node, 'layer')) },
-          { label: 'For', value: agentRef === 'shared' ? 'All agents' : agentRef },
+          { label: uiI18n.t('graphNodePanel.appliesTo'), value: humanizeSlug(str(node, 'layer')) },
           {
-            label: 'Paired with',
+            label: uiI18n.t('graphNodePanel.forLabel'),
+            value: agentRef === 'shared' ? uiI18n.t('graphNodePanel.allAgents') : agentRef,
+          },
+          {
+            label: uiI18n.t('graphNodePanel.pairedWith'),
             value: pairing === 'feedforward-only' ? '' : humanizeSlug(pairing),
           },
-          { label: 'Category', value: infoType === 'GeneralInfo' ? '' : infoType },
+          {
+            label: uiI18n.t('toolsRegistry.category'),
+            value: infoType === 'GeneralInfo' ? '' : infoType,
+          },
         ]}
       />
       {!hasContent && <EmptyContent />}
@@ -392,8 +469,14 @@ function RequirementContent({ node }: { node: GraphNode }) {
   const criteria = str(node, 'acceptance_criteria');
   return (
     <div className="space-y-3">
-      {description && <Section label="Description">{<LongText value={description} />}</Section>}
-      {criteria && <Section label="Acceptance criteria">{<LongText value={criteria} />}</Section>}
+      {description && (
+        <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>
+      )}
+      {criteria && (
+        <Section label={uiI18n.t('graphNodePanel.acceptanceCriteriaLabel')}>
+          {<LongText value={criteria} />}
+        </Section>
+      )}
       {!description && !criteria && <EmptyContent />}
     </div>
   );
@@ -405,8 +488,17 @@ function UserStoryContent({ node }: { node: GraphNode }) {
   const estimated = points !== '' && points !== '0';
   return (
     <div className="space-y-3">
-      <Facts items={[{ label: 'Estimate', value: estimated ? counted(points, 'point') : '' }]} />
-      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      <Facts
+        items={[
+          {
+            label: uiI18n.t('graphNodePanel.estimate'),
+            value: estimated ? uiI18n.t('quantities.points', { count: Number(points) }) : '',
+          },
+        ]}
+      />
+      {description && (
+        <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>
+      )}
       {!description && !estimated && <EmptyContent />}
     </div>
   );
@@ -421,14 +513,22 @@ function TaskContent({ node }: { node: GraphNode }) {
     <div className="space-y-3">
       <Facts
         items={[
-          { label: 'Status', value: status && <StatusBadge status={status} /> },
           {
-            label: 'Dependencies',
-            value: depCount > 0 ? `${counted(depCount, 'task')} must complete first` : '',
+            label: uiI18n.t('aidlcReleasesTab.status'),
+            value: status && <StatusBadge status={status} />,
+          },
+          {
+            label: uiI18n.t('graphNodePanel.dependencies'),
+            value:
+              depCount > 0
+                ? uiI18n.t('graphNodePanel.tasksMustCompleteFirst', { count: depCount })
+                : '',
           },
         ]}
       />
-      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      {description && (
+        <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>
+      )}
       {!status && !description && <EmptyContent />}
     </div>
   );
@@ -448,13 +548,13 @@ function CodeFileContent({ node }: { node: GraphNode }) {
       <Facts
         items={[
           {
-            label: 'File',
+            label: uiI18n.t('graphNodePanel.file'),
             value: filePath && <code className="break-all font-mono text-xs">{filePath}</code>,
           },
-          { label: 'Repository', value: repository },
-          { label: 'Work unit', value: humanizeSlug(unitSlug) },
-          { label: 'Kind', value: humanizeSlug(fileKind) },
-          { label: 'Traced from', value: humanizeSlug(traceabilitySource) },
+          { label: uiI18n.t('space.repository'), value: repository },
+          { label: uiI18n.t('graphNodePanel.workUnit'), value: humanizeSlug(unitSlug) },
+          { label: uiI18n.t('graphNodePanel.kind'), value: humanizeSlug(fileKind) },
+          { label: uiI18n.t('graphNodePanel.tracedFrom'), value: humanizeSlug(traceabilitySource) },
         ]}
       />
       {!summary && !hasFacts && <EmptyContent />}
@@ -469,12 +569,29 @@ function ReviewContent({ node }: { node: GraphNode }) {
   const fullReview = str(node, 'full_review');
   return (
     <div className="space-y-3">
-      <Facts items={[{ label: 'Status', value: status && <StatusBadge status={status} /> }]} />
-      {comments && <Section label="Comments">{<LongText value={comments} />}</Section>}
-      {blindReview && (
-        <Section label="Technical review">{<LongText value={blindReview} />}</Section>
+      <Facts
+        items={[
+          {
+            label: uiI18n.t('aidlcReleasesTab.status'),
+            value: status && <StatusBadge status={status} />,
+          },
+        ]}
+      />
+      {comments && (
+        <Section label={uiI18n.t('graphNodePanel.comments')}>
+          {<LongText value={comments} />}
+        </Section>
       )}
-      {fullReview && <Section label="Business review">{<LongText value={fullReview} />}</Section>}
+      {blindReview && (
+        <Section label={uiI18n.t('graphNodePanel.technicalReviewLabel')}>
+          {<LongText value={blindReview} />}
+        </Section>
+      )}
+      {fullReview && (
+        <Section label={uiI18n.t('graphNodePanel.businessReviewLabel')}>
+          {<LongText value={fullReview} />}
+        </Section>
+      )}
       {!status && !comments && !blindReview && !fullReview && <EmptyContent />}
     </div>
   );
@@ -502,27 +619,31 @@ function PullRequestContent({ node }: { node: GraphNode }) {
   const baseBranch = str(node, 'base_branch') || str(node, 'target_branch');
   const unit = humanizeSlug(str(node, 'unit_slug'));
   const sectionIndex = str(node, 'section_index');
-  const section = sectionIndex && `section ${sectionIndex}`;
+  const section = sectionIndex && uiI18n.t('graphNodePanel.sectionValue', { sectionIndex });
   const state = humanizeSlug(str(node, 'state').toLowerCase());
   return (
     <div className="space-y-3">
       {prUrl && (
         <Button asChild size="xs" variant="outline">
           <a href={prUrl} target="_blank" rel="noopener noreferrer">
-            Open pull request{numbered && ` ${numbered}`}
+            {uiI18n.t('graphNodePanel.openPullRequest')}
+            {numbered && ` ${numbered}`}
           </a>
         </Button>
       )}
       <Facts
         items={[
-          { label: 'Work unit', value: unit && [unit, section].filter(Boolean).join(' · ') },
           {
-            label: 'Review state',
+            label: uiI18n.t('graphNodePanel.workUnit'),
+            value: unit && [unit, section].filter(Boolean).join(' · '),
+          },
+          {
+            label: uiI18n.t('graphNodePanel.reviewState'),
             value: [str(node, 'provider'), state].filter(Boolean).join(' · '),
           },
-          { label: 'Pull request', value: prUrl ? '' : numbered },
+          { label: uiI18n.t('graphNodePanel.pullRequest'), value: prUrl ? '' : numbered },
           {
-            label: 'Branch',
+            label: uiI18n.t('graphNodePanel.branch'),
             value: branch && <BranchFact branch={branch} baseBranch={baseBranch} />,
           },
         ]}
@@ -586,8 +707,13 @@ function QuestionContent({ node }: { node: GraphNode }) {
     <div className="space-y-3">
       <Facts
         items={[
-          { label: 'Asked by', value: agent ? `${humanizeSlug(agent)} agent` : '' },
-          { label: 'Answered by', value: answeredByName },
+          {
+            label: uiI18n.t('graphNodePanel.askedBy'),
+            value: agent
+              ? uiI18n.t('graphNodePanel.agentName', { agent: humanizeSlug(agent) })
+              : '',
+          },
+          { label: uiI18n.t('graphNodePanel.answeredBy'), value: answeredByName },
         ]}
       />
       {Array.isArray(parsedQuestions) && parsedQuestions.length > 0 && (
@@ -604,7 +730,7 @@ function QuestionContent({ node }: { node: GraphNode }) {
               <div key={i} className="overflow-hidden rounded-lg border">
                 <div className="bg-muted/30 px-3 py-2">
                   <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                    Question {parsedQuestions.length > 1 ? i + 1 : ''}
+                    {uiI18n.t('discussionPanel.question')} {parsedQuestions.length > 1 ? i + 1 : ''}
                   </span>
                   <p className="mt-0.5 text-xs font-medium leading-relaxed">{questionText}</p>
                 </div>
@@ -615,7 +741,9 @@ function QuestionContent({ node }: { node: GraphNode }) {
                       hasAnswer ? 'text-agent-success-fg' : 'text-muted-foreground',
                     )}
                   >
-                    {hasAnswer ? 'Answer' : 'Awaiting answer'}
+                    {hasAnswer
+                      ? uiI18n.t('graphNodePanel.answer')
+                      : uiI18n.t('graphNodePanel.awaitingAnswer')}
                   </span>
                   {selectedIdxs.length > 0 && Array.isArray(options) && (
                     <ul className="mt-1 space-y-0.5">
@@ -627,7 +755,10 @@ function QuestionContent({ node }: { node: GraphNode }) {
                           >
                             &#10003;
                           </span>
-                          <span>{options[idx]?.label || `Option ${idx + 1}`}</span>
+                          <span>
+                            {options[idx]?.label ||
+                              uiI18n.t('graphNodePanel.optionValue', { value: idx + 1 })}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -660,7 +791,9 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 function EmptyContent() {
   return (
     <div className="rounded-lg border border-dashed p-3 text-center">
-      <p className="text-xs text-muted-foreground">No details available yet</p>
+      <p className="text-xs text-muted-foreground">
+        {uiI18n.t('graphNodePanel.noDetailsAvailableYet')}
+      </p>
     </div>
   );
 }

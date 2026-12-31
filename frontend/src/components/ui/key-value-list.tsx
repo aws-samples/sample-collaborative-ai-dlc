@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -52,6 +53,7 @@ export function CopyButton({
   text: string;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const [copied, setCopied] = React.useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -78,12 +80,14 @@ export function CopyButton({
       type="button"
       variant="ghost"
       size="xs"
-      aria-label={`Copy ${label}`}
+      aria-label={t('key-value-list.copyLabel', { label })}
       onClick={copy}
       className={cn('-my-1 shrink-0 text-muted-foreground', className)}
     >
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      <span className={copied ? undefined : 'sr-only'}>{copied ? 'Copied' : 'Copy'}</span>
+      <span className={copied ? undefined : 'sr-only'}>
+        {copied ? t('codeCommitSourceControlCard.copied') : t('agentSandboxingCard.copy')}
+      </span>
     </Button>
   );
 }

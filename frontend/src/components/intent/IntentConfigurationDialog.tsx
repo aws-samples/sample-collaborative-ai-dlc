@@ -1,3 +1,6 @@
+import { statusLabel } from '@/lib/statusModel';
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import {
   Boxes,
   Check,
@@ -42,18 +45,25 @@ function WorkflowSelection({
   selection: { selected: unknown[]; available: unknown[] } | null;
   onReshape?: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <>
-      <Definition label="Scope" value={scope ?? 'Default'} />
+      <Definition
+        label={t('intentConfigurationDialog.scope')}
+        value={scope ?? t('intentConfigurationDialog.default')}
+      />
       <div className="min-w-0 space-y-1">
         <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Selected stages
+          {t('intentConfigurationDialog.selectedStages')}
         </dt>
         <dd className="flex items-center gap-2">
           <span className="text-sm font-medium">
             {selection
-              ? `${selection.selected.length} of ${selection.available.length}`
-              : 'Unavailable'}
+              ? uiI18n.t('intentConfigurationDialog.lengthOfLengthNext', {
+                  length: selection.selected.length,
+                  lengthNext: selection.available.length,
+                })
+              : t('aidlcReleasesTab.unavailable')}
           </span>
           {onReshape && (
             <Button
@@ -64,7 +74,7 @@ function WorkflowSelection({
               onClick={onReshape}
             >
               <GitBranch className="h-3.5 w-3.5" />
-              Reshape
+              {t('intentConfigurationDialog.reshape')}
             </Button>
           )}
         </dd>
@@ -121,6 +131,7 @@ export function IntentConfigurationDialog({
   onOpenChange,
   onOpenReshape,
 }: IntentConfigurationDialogProps) {
+  const { t } = useTranslation();
   const { detail, compiled, initializationPhasePaths } = useIntent();
   if (!detail) return null;
 
@@ -128,7 +139,7 @@ export function IntentConfigurationDialog({
   const release = intent.methodologyRelease;
   // A native intent has no workflow, scope or stage selection to report.
   const native = isNativeIntent(intent);
-  const workflowLabel = native ? 'Native' : intent.workflowId;
+  const workflowLabel = native ? t('work.native') : intent.workflowId;
   const executionLabel = release
     ? `AI-DLC ${releaseVersionLabel({ ...release, upstreamVersion: release.upstreamVersion ?? null })}`
     : workflowLabel;
@@ -161,18 +172,22 @@ export function IntentConfigurationDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] gap-0 overflow-y-auto p-0 sm:max-w-4xl">
         <DialogHeader className="border-b px-6 py-5">
-          <DialogTitle>Intent configuration</DialogTitle>
-          <DialogDescription>Configuration captured when this intent started.</DialogDescription>
+          <DialogTitle>{t('intent.configuration')}</DialogTitle>
+          <DialogDescription>
+            {t('intentConfigurationDialog.configurationCapturedWhenThisIntentStarted')}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="divide-y">
           {intent.source && (
-            <section className="px-6 py-4" aria-label="Source">
+            <section className="px-6 py-4" aria-label={t('toolsRegistry.source')}>
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <p className="flex items-center gap-2 text-sm font-semibold">
                     {sourceProvider?.icon({ className: 'h-4 w-4 shrink-0' })}
-                    <span>Source: {sourceLabel}</span>
+                    <span>
+                      {t('intentConfigurationDialog.source')} {sourceLabel}
+                    </span>
                   </p>
                   <p className="mt-1 truncate text-xs text-muted-foreground">
                     {intent.title || sourceProvider?.displayName || intent.source.provider}
@@ -181,7 +196,7 @@ export function IntentConfigurationDialog({
                 {intent.source.resourceUrl && (
                   <Button variant="outline" size="sm" className="shrink-0 gap-1.5" asChild>
                     <a href={intent.source.resourceUrl} target="_blank" rel="noopener noreferrer">
-                      Open
+                      {t('common.open')}
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   </Button>
@@ -190,13 +205,15 @@ export function IntentConfigurationDialog({
             </section>
           )}
 
-          <section className="px-6 py-5" aria-label="Initial prompt">
+          <section className="px-6 py-5" aria-label={t('intentConfigurationDialog.initialPrompt')}>
             <div className="relative">
-              <h3 className="pr-24 text-xs text-muted-foreground">Initial prompt</h3>
+              <h3 className="pr-24 text-xs text-muted-foreground">
+                {t('intentConfigurationDialog.initialPrompt')}
+              </h3>
               {intent.prompt?.trim() ? (
                 <>
                   <CopyButton
-                    label="Initial prompt"
+                    label={t('intentConfigurationDialog.initialPrompt')}
                     text={intent.prompt}
                     className="absolute right-0 top-0 m-0 bg-background"
                   />
@@ -205,13 +222,20 @@ export function IntentConfigurationDialog({
                   </div>
                 </>
               ) : (
-                <p className="mt-3 text-sm text-muted-foreground">No initial prompt recorded</p>
+                <p className="mt-3 text-sm text-muted-foreground">
+                  {t('intentConfigurationDialog.noInitialPromptRecorded')}
+                </p>
               )}
             </div>
             {!!intent.attachments?.length && (
               <div className="mt-5">
-                <h3 className="text-xs text-muted-foreground">Attachments</h3>
-                <ul className="mt-2 space-y-2" aria-label="Attachments">
+                <h3 className="text-xs text-muted-foreground">
+                  {t('intentConfigurationDialog.attachments')}
+                </h3>
+                <ul
+                  className="mt-2 space-y-2"
+                  aria-label={t('intentConfigurationDialog.attachments')}
+                >
                   {intent.attachments.map((attachment) => (
                     <li key={attachment.attachmentId} className="flex items-start gap-2 text-sm">
                       <Paperclip
@@ -236,7 +260,7 @@ export function IntentConfigurationDialog({
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                   <Workflow className="h-4 w-4" />
-                  Execution{' '}
+                  {t('navigation.execution')}{' '}
                   {executionLabel && (
                     <span className="font-normal text-muted-foreground">({executionLabel})</span>
                   )}
@@ -256,14 +280,16 @@ export function IntentConfigurationDialog({
                 {running && <LoaderCircle className="h-3 w-3 animate-spin" />}
                 {succeeded && <Check className="h-3 w-3" />}
                 {failed && <XCircle className="h-3 w-3" />}
-                {intent.status}
+                {uiI18n.resolvedLanguage === 'ja'
+                  ? statusLabel('intent', intent.status)
+                  : intent.status}
               </Badge>
             </div>
             <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
               {native ? (
                 <Definition
-                  label="Primary repository"
-                  value={intent.primaryRepo ?? 'Not recorded'}
+                  label={t('wizard.primaryRepo')}
+                  value={intent.primaryRepo ?? t('intentConfigurationDialog.notRecorded')}
                 />
               ) : (
                 <WorkflowSelection
@@ -279,22 +305,38 @@ export function IntentConfigurationDialog({
                 />
               )}
               <Definition
-                label="Agent"
-                value={intent.agentCli ? AGENT_CLI_METADATA[intent.agentCli].label : 'Default'}
-                secondaryValue={intentModel ?? 'CLI default'}
+                label={t('settings.agent')}
+                value={
+                  intent.agentCli
+                    ? AGENT_CLI_METADATA[intent.agentCli].label
+                    : t('intentConfigurationDialog.default')
+                }
+                secondaryValue={intentModel ?? t('intentConfigurationDialog.cliDefault')}
               />
               <Definition
-                label="Credentials"
+                label={t('intentConfigurationDialog.credentials')}
                 value={
                   intent.credentialConnection
                     ? `${intent.credentialConnection.backend} · ${AGENT_CREDENTIAL_SOURCE_LABELS[intent.credentialConnection.source]} · ${intent.credentialConnection.mechanism}`
                     : intent.credentialSource
-                      ? `${AGENT_CREDENTIAL_SOURCE_LABELS[intent.credentialSource]} key`
-                      : 'Selected at next start'
+                      ? uiI18n.t('intentConfigurationDialog.valueKey', {
+                          value: AGENT_CREDENTIAL_SOURCE_LABELS[intent.credentialSource],
+                        })
+                      : t('intentConfigurationDialog.selectedAtNextStart')
                 }
                 secondaryValue={
                   intent.credentialConnection
-                    ? `Pinned for this intent${intent.credentialConnection.policyRevision !== null ? ` at policy revision ${intent.credentialConnection.policyRevision}` : ' using the legacy key reference'}. Platform changes apply to new work.`
+                    ? uiI18n.t(
+                        'intentConfigurationDialog.pinnedForThisIntentValuePlatformChanges',
+                        {
+                          value:
+                            intent.credentialConnection.policyRevision !== null
+                              ? uiI18n.t('intentConfigurationDialog.atPolicyRevisionValue', {
+                                  value: intent.credentialConnection.policyRevision,
+                                })
+                              : uiI18n.t('intentConfigurationDialog.usingTheLegacyKeyReference'),
+                        },
+                      )
                     : undefined
                 }
               />
@@ -306,7 +348,7 @@ export function IntentConfigurationDialog({
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                   <Boxes className="h-4 w-4" />
-                  Environment
+                  {t('wizard.environment')}
                 </h3>
               </div>
               {environment && (
@@ -326,25 +368,37 @@ export function IntentConfigurationDialog({
 
             {environment ? (
               <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-                <Definition label="Name" value={environment.name} />
-                <Definition label="Revision" value={environment.revisionId} code />
+                <Definition label={t('composer.name')} value={environment.name} />
                 <Definition
-                  label="Image"
-                  value={environment.imageDigest ?? 'Unavailable'}
+                  label={t('environmentRevisionWorkspace.revision')}
+                  value={environment.revisionId}
+                  code
+                />
+                <Definition
+                  label={t('environmentRevisionWorkspace.image')}
+                  value={environment.imageDigest ?? t('aidlcReleasesTab.unavailable')}
                   code
                   wide
                 />
                 <Definition
-                  label="Endpoint"
-                  value={environment.runtimeEndpoint ?? 'Default'}
+                  label={t('intentConfigurationDialog.endpoint')}
+                  value={environment.runtimeEndpoint ?? t('intentConfigurationDialog.default')}
                   code
                 />
-                <Definition label="Runtime" value={environment.runtimeVersion ?? 'Legacy'} code />
-                <Definition label="Compatibility" value={environment.compatibilityVersion} code />
+                <Definition
+                  label={t('settings.runtime')}
+                  value={environment.runtimeVersion ?? t('space.legacy')}
+                  code
+                />
+                <Definition
+                  label={t('intentConfigurationDialog.compatibility')}
+                  value={environment.compatibilityVersion}
+                  code
+                />
               </dl>
             ) : (
               <p className="rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
-                No environment snapshot was captured for this run.
+                {t('intentConfigurationDialog.noEnvironmentSnapshotWasCapturedForThis')}
               </p>
             )}
           </section>
@@ -352,7 +406,7 @@ export function IntentConfigurationDialog({
 
         <DialogFooter className="border-t px-6 py-4">
           <DialogClose asChild>
-            <Button variant="outline">Close</Button>
+            <Button variant="outline">{t('common.close')}</Button>
           </DialogClose>
         </DialogFooter>
       </DialogContent>

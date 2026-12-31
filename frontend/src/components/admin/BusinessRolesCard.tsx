@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -37,6 +39,7 @@ const BusinessRoleIcon = ({ id }: { id: string }) => {
 };
 
 export function BusinessRolesCard() {
+  const { t } = useTranslation();
   const [data, setData] = useState<SsoMappingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -60,7 +63,9 @@ export function BusinessRolesCard() {
           : (response.providers[0]?.providerId ?? null),
       );
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : 'Failed to load mappings');
+      setLoadError(
+        e instanceof Error ? e.message : uiI18n.t('businessRolesCard.failedToLoadMappings'),
+      );
     } finally {
       setLoading(false);
     }
@@ -118,11 +123,9 @@ export function BusinessRolesCard() {
       setEditingRoleId(null);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        setSaveError(
-          'This mapping changed since you loaded it. Reload the page and apply your change again.',
-        );
+        setSaveError(t('businessRolesCard.thisMappingChangedSinceYouLoadedIt'));
       } else {
-        setSaveError(e instanceof Error ? e.message : 'Failed to save mapping');
+        setSaveError(e instanceof Error ? e.message : t('businessRolesCard.failedToSaveMapping'));
       }
     } finally {
       setSaving(false);
@@ -134,8 +137,8 @@ export function BusinessRolesCard() {
   return (
     <SettingsCard
       icon={<Building2 />}
-      title="Business roles"
-      description="Business roles describe who contributes to each workflow stage and who makes decisions."
+      title={t('businessRolesCard.businessRoles')}
+      description={t('businessRolesCard.businessRolesDescribeWhoContributesToEach')}
     >
       <StageRoleEnforcementSwitch />
       <div className="mt-4">
@@ -150,22 +153,21 @@ export function BusinessRolesCard() {
           </p>
         ) : !data || data.providers.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            Space Owners can assign business roles in Space Settings → Members.
+            {t('businessRolesCard.spaceOwnersCanAssignBusinessRolesIn')}
           </p>
         ) : (
           <section aria-labelledby="sso-mappings-heading" className="space-y-3 border-t pt-4">
             <div>
               <h4 id="sso-mappings-heading" className="text-sm font-semibold">
-                SSO mappings
+                {t('businessRolesCard.ssoMappings')}
               </h4>
               <p className="mt-1 text-xs text-muted-foreground">
-                Map groups or roles from your identity provider to business roles. Space Owners can
-                adjust assignments in Space Settings → Members.
+                {t('businessRolesCard.mapGroupsOrRolesFromYourIdentity')}
               </p>
             </div>
             {data.providers.length > 1 ? (
               <div className="space-y-1.5">
-                <Label htmlFor="sso-mapping-provider">SSO connection</Label>
+                <Label htmlFor="sso-mapping-provider">{t('businessRolesCard.ssoConnection')}</Label>
                 <Select
                   value={selectedProviderId ?? undefined}
                   onValueChange={(value) => setSelectedProviderId(value)}
@@ -193,15 +195,14 @@ export function BusinessRolesCard() {
               <p className="text-xs text-muted-foreground">
                 {canEdit ? (
                   <>
-                    Values are read from the connection's{' '}
+                    {t('businessRolesCard.valuesAreReadFromTheConnectionS')}{' '}
                     <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
                       {provider.sourceAttribute}
                     </code>{' '}
-                    attribute. Enter the exact values received from SSO, including case. The
-                    platform does not verify they exist in the identity provider.
+                    {t('businessRolesCard.attributeEnterTheExactValuesReceivedFrom')}
                   </>
                 ) : (
-                  'This connection has no source attribute (claims.roles) configured. Complete SSO setup before saving business-role mappings.'
+                  t('businessRolesCard.thisConnectionHasNoSourceAttributeClaims')
                 )}
               </p>
             )}
@@ -212,10 +213,10 @@ export function BusinessRolesCard() {
                   <thead className="bg-muted/40 text-[13px] text-muted-foreground">
                     <tr>
                       <th scope="col" className="px-3.5 py-2 font-medium">
-                        Business role
+                        {t('businessRolesCard.businessRole')}
                       </th>
                       <th scope="col" className="px-3.5 py-2 font-medium">
-                        IdP values
+                        {t('businessRolesCard.idpValues')}
                       </th>
                     </tr>
                   </thead>
@@ -231,12 +232,16 @@ export function BusinessRolesCard() {
                           >
                             {value}
                             {provider.terraformRoleMappings[role.id]?.includes(value) && (
-                              <span className="font-sans text-muted-foreground">Read-only</span>
+                              <span className="font-sans text-muted-foreground">
+                                {t('businessRolesCard.readOnly')}
+                              </span>
                             )}
                           </Badge>
                         ))
                       ) : (
-                        <span className="text-xs text-muted-foreground">No values mapped</span>
+                        <span className="text-xs text-muted-foreground">
+                          {t('businessRolesCard.noValuesMapped')}
+                        </span>
                       );
                       return (
                         <tr key={role.id}>
@@ -250,7 +255,9 @@ export function BusinessRolesCard() {
                             {canEdit ? (
                               <button
                                 type="button"
-                                aria-label={`Edit IdP values for ${role.name}`}
+                                aria-label={t('businessRolesCard.editIdPValuesForName', {
+                                  name: role.name,
+                                })}
                                 className="group flex w-full items-center gap-2 rounded-md bg-muted/50 p-2 text-left hover:bg-muted focus-visible:outline-ring"
                                 onClick={() => openEditor(role.id)}
                               >
@@ -283,19 +290,20 @@ export function BusinessRolesCard() {
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              Map IdP values to {editingRoleId ? roleName(editingRoleId) : ''}
+              {t('businessRolesCard.mapIdPValuesTo')} {editingRoleId ? roleName(editingRoleId) : ''}
             </DialogTitle>
             <DialogDescription>
-              Anyone receiving one of these values through {provider?.displayName} gets the{' '}
-              {editingRoleId ? roleName(editingRoleId) : ''} role. The same value may also map to
-              other business roles.
+              {t('businessRolesCard.anyoneReceivingOneOfTheseValuesThrough')}{' '}
+              {provider?.displayName} {t('businessRolesCard.getsThe')}{' '}
+              {editingRoleId ? roleName(editingRoleId) : ''}{' '}
+              {t('businessRolesCard.roleTheSameValueMayAlsoMap')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
             {!!editingRoleId && !!provider?.terraformRoleMappings[editingRoleId]?.length && (
               <div className="space-y-2">
                 <p className="text-xs text-muted-foreground">
-                  Read-only values. Change these in the infrastructure configuration (Terraform).
+                  {t('businessRolesCard.readOnlyValuesChangeTheseInThe')}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {provider.terraformRoleMappings[editingRoleId].map((value) => (
@@ -311,13 +319,13 @@ export function BusinessRolesCard() {
               </div>
             )}
             <p className="text-xs text-muted-foreground">
-              Additional values. Removing an addition leaves any matching read-only value active.
+              {t('businessRolesCard.additionalValuesRemovingAnAdditionLeavesAny')}
             </p>
             <div className="flex gap-2">
               <Input
                 value={newValue}
-                aria-label="IdP value"
-                placeholder="Exact group, role, or ID from the IdP"
+                aria-label={t('businessRolesCard.idpValue')}
+                placeholder={t('businessRolesCard.exactGroupRoleOrIDFromThe')}
                 disabled={saving}
                 onChange={(e) => setNewValue(e.target.value)}
                 onKeyDown={(e) => {
@@ -334,7 +342,7 @@ export function BusinessRolesCard() {
                 disabled={saving || !newValue.trim()}
                 onClick={addValue}
               >
-                <Plus className="h-3.5 w-3.5" /> Add
+                <Plus className="h-3.5 w-3.5" /> {t('jira.addAction')}
               </Button>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -348,7 +356,7 @@ export function BusinessRolesCard() {
                     {value}
                     <button
                       type="button"
-                      aria-label={`Remove ${value}`}
+                      aria-label={t('businessRolesCard.removeValue', { value })}
                       className="rounded-sm p-1 hover:bg-muted"
                       disabled={saving}
                       onClick={() =>
@@ -361,7 +369,7 @@ export function BusinessRolesCard() {
                 ))
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  No additional values. Saving keeps any read-only values.
+                  {t('businessRolesCard.noAdditionalValuesSavingKeepsAnyRead')}
                 </p>
               )}
             </div>
@@ -373,10 +381,10 @@ export function BusinessRolesCard() {
           </div>
           <DialogFooter>
             <Button variant="outline" disabled={saving} onClick={() => setEditingRoleId(null)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button disabled={saving} onClick={handleSave}>
-              {saving ? 'Saving...' : 'Save changes'}
+              {saving ? t('common.saving') : t('businessRolesCard.saveChanges')}
             </Button>
           </DialogFooter>
         </DialogContent>

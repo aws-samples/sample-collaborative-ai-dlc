@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
@@ -48,11 +50,41 @@ interface ArtifactCardProps {
 }
 
 const TYPE_STYLES: Record<ArtifactType, { border: string; label: string; icon: string }> = {
-  requirement: { border: 'border-l-orange-500', label: 'Requirement', icon: 'R' },
-  'user-story': { border: 'border-l-green-500', label: 'User Story', icon: 'S' },
-  task: { border: 'border-l-amber-500', label: 'Task', icon: 'T' },
-  'code-file': { border: 'border-l-red-500', label: 'Code File', icon: 'C' },
-  'general-info': { border: 'border-l-blue-500', label: 'Info', icon: 'I' },
+  requirement: {
+    border: 'border-l-orange-500',
+    get label() {
+      return uiI18n.t('issueTypes.Requirement');
+    },
+    icon: 'R',
+  },
+  'user-story': {
+    border: 'border-l-green-500',
+    get label() {
+      return uiI18n.t('issueTypes.UserStory');
+    },
+    icon: 'S',
+  },
+  task: {
+    border: 'border-l-amber-500',
+    get label() {
+      return uiI18n.t('issueTypes.Task');
+    },
+    icon: 'T',
+  },
+  'code-file': {
+    border: 'border-l-red-500',
+    get label() {
+      return uiI18n.t('artifactCard.codeFile');
+    },
+    icon: 'C',
+  },
+  'general-info': {
+    border: 'border-l-blue-500',
+    get label() {
+      return uiI18n.t('discussionsTab.info');
+    },
+    icon: 'I',
+  },
 };
 
 const STATUS_STYLES: Record<string, string> = {
@@ -78,6 +110,7 @@ export function ArtifactCard({
   readOnly = false,
   className,
 }: ArtifactCardProps) {
+  const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
   const [editValues, setEditValues] = useState<Record<string, string>>({});
   const typeStyle = TYPE_STYLES[type];
@@ -170,7 +203,7 @@ export function ArtifactCard({
                     size="icon"
                     className="h-6 w-6"
                     onClick={saveEdit}
-                    aria-label="Save"
+                    aria-label={t('artifactCard.save')}
                   >
                     <Save className="h-3 w-3 text-agent-success" />
                   </Button>
@@ -179,7 +212,7 @@ export function ArtifactCard({
                     size="icon"
                     className="h-6 w-6"
                     onClick={cancelEdit}
-                    aria-label="Cancel"
+                    aria-label={t('common.cancel')}
                   >
                     <X className="h-3 w-3" />
                   </Button>
@@ -205,7 +238,7 @@ export function ArtifactCard({
                           <Sparkles className="h-3 w-3 text-phase-inception" />
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>AI Modify</TooltipContent>
+                      <TooltipContent>{t('artifactCard.aiModify')}</TooltipContent>
                     </Tooltip>
                   )}
                   {!readOnly && (
@@ -214,7 +247,7 @@ export function ArtifactCard({
                       size="icon"
                       className="h-6 w-6"
                       onClick={startEdit}
-                      aria-label="Edit"
+                      aria-label={t('toolsRegistry.edit')}
                     >
                       <Pencil className="h-3 w-3" />
                     </Button>
@@ -225,7 +258,7 @@ export function ArtifactCard({
                       size="icon"
                       className="h-6 w-6"
                       onClick={onDelete}
-                      aria-label="Delete"
+                      aria-label={t('composer.delete')}
                     >
                       <Trash2 className="h-3 w-3 text-destructive" />
                     </Button>

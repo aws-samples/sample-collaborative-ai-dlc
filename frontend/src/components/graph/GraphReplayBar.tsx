@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { CSSProperties } from 'react';
 import { History, Pause, Play, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -64,23 +65,26 @@ export function GraphReplayBar({
           size="xs"
           className="bg-background/95 shadow-sm backdrop-blur-sm"
           onClick={onStart}
-          title="Replay how this graph was built (R)"
+          title={uiI18n.t('graphReplayBar.replayHowThisGraphWasBuilt')}
         >
           <History />
-          Replay
+          {uiI18n.t('graphReplayBar.replay')}
         </Button>
       </div>
     );
   }
 
   const atEnd = step >= plan.steps.length;
-  const moment = step > 0 ? formatReplayTime(plan.steps[step - 1].time) : 'Before the first record';
-  const progress = `${shown} of ${total} records`;
+  const moment =
+    step > 0
+      ? formatReplayTime(plan.steps[step - 1].time)
+      : uiI18n.t('graphReplayBar.beforeTheFirstRecord');
+  const progress = uiI18n.t('graphReplayBar.shownOfTotalRecords', { shown, total });
 
   return (
     <div
       role="group"
-      aria-label="Replay"
+      aria-label={uiI18n.t('graphReplayBar.replay')}
       style={style}
       className={cn(
         position,
@@ -91,7 +95,13 @@ export function GraphReplayBar({
       <button
         type="button"
         onClick={onTogglePlay}
-        aria-label={playing ? 'Pause replay' : atEnd ? 'Replay from the start' : 'Play replay'}
+        aria-label={
+          playing
+            ? uiI18n.t('graphReplayBar.pauseReplay')
+            : atEnd
+              ? uiI18n.t('graphReplayBar.replayFromTheStart')
+              : uiI18n.t('graphReplayBar.playReplay')
+        }
         className={ICON_BUTTON}
       >
         {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
@@ -103,7 +113,7 @@ export function GraphReplayBar({
         step={1}
         value={step}
         onChange={(event) => onStep(Number(event.target.value))}
-        aria-label="Replay position"
+        aria-label={uiI18n.t('graphReplayBar.replayPosition')}
         aria-valuetext={`${moment}, ${progress}`}
         className={SLIDER}
       />
@@ -111,7 +121,12 @@ export function GraphReplayBar({
         <div className="truncate text-xs font-medium tabular-nums">{moment}</div>
         <div className="text-2xs tabular-nums text-muted-foreground">{progress}</div>
       </div>
-      <button type="button" onClick={onExit} aria-label="End replay" className={ICON_BUTTON}>
+      <button
+        type="button"
+        onClick={onExit}
+        aria-label={uiI18n.t('graphReplayBar.endReplay')}
+        className={ICON_BUTTON}
+      >
         <X className="h-4 w-4" />
       </button>
     </div>

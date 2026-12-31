@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Project Settings → General tab: the AI-DLC source of the space, which is the
 // repository and ref its native intents take AI-DLC from, and the AI-DLC
 // plugins composed over it. These are the settings of the AI-DLC methodology:
@@ -185,19 +187,24 @@ const issueText = (issue: unknown) => {
   const at = typeof path === 'string' ? path.replace(/^settings\.?/, '') : '';
   const plugin = /^plugins\[(\d+)\]\.?(.*)$/.exec(at);
   const label = plugin
-    ? `Plugin ${Number(plugin[1]) + 1} ${plugin[2]}`.trim()
+    ? uiI18n
+        .t('aidlcSourceCard.pluginValueValueNext', {
+          value: Number(plugin[1]) + 1,
+          valueNext: plugin[2],
+        })
+        .trim()
     : at === 'plugins'
-      ? 'Plugins'
+      ? uiI18n.t('aidlcSourceCard.plugins')
       : /^connections\b/.test(at)
-        ? 'Connections'
-        : `Source ${at}`.trim();
-  return `${label}: ${typeof message === 'string' ? message : 'Not accepted.'}`;
+        ? uiI18n.t('aidlcSourceCard.connections')
+        : uiI18n.t('aidlcSourceCard.sourceAt', { at }).trim();
+  return `${label}: ${typeof message === 'string' ? message : uiI18n.t('aidlcSourceCard.notAccepted')}`;
 };
 
 const saveErrorText = (err: unknown) => {
   const issues = err instanceof ApiError ? err.body?.issues : undefined;
   if (Array.isArray(issues) && issues.length > 0) return issues.map(issueText).join(' ');
-  return err instanceof Error ? err.message : 'Failed to save';
+  return err instanceof Error ? err.message : uiI18n.t('settings.saveError');
 };
 
 // A save the server refused because a repository of the setting got no
@@ -209,14 +216,30 @@ const refusedForConnection = (err: unknown) =>
 
 // Why a connection is no longer valid, to follow "Connection no longer valid:".
 const INVALID_REASONS: Record<string, string> = {
-  delegator_removed: 'the member who delegated their identity left the space',
-  oauth_disconnected: 'the member disconnected the provider',
-  oauth_scopes_missing: 'the connection lacks required scopes',
-  oauth_refresh_failed: 'the delegated identity can no longer be used',
-  oauth_connection_unavailable: 'the delegated identity can no longer be used',
-  github_app_uninstalled: 'the GitHub App is no longer installed on the repository',
-  repository_access_revoked: 'the connection can no longer read the repository',
-  codecommit_role_denied: 'the CodeCommit role was refused',
+  get delegator_removed() {
+    return uiI18n.t('aidlcSourceCard.theMemberWhoDelegatedTheirIdentityLeft');
+  },
+  get oauth_disconnected() {
+    return uiI18n.t('aidlcSourceCard.theMemberDisconnectedTheProvider');
+  },
+  get oauth_scopes_missing() {
+    return uiI18n.t('aidlcSourceCard.theConnectionLacksRequiredScopes');
+  },
+  get oauth_refresh_failed() {
+    return uiI18n.t('aidlcSourceCard.theDelegatedIdentityCanNoLongerBe');
+  },
+  get oauth_connection_unavailable() {
+    return uiI18n.t('aidlcSourceCard.theDelegatedIdentityCanNoLongerBe');
+  },
+  get github_app_uninstalled() {
+    return uiI18n.t('aidlcSourceCard.theGitHubAppIsNoLongerInstalled');
+  },
+  get repository_access_revoked() {
+    return uiI18n.t('aidlcSourceCard.theConnectionCanNoLongerReadThe');
+  },
+  get codecommit_role_denied() {
+    return uiI18n.t('aidlcSourceCard.theCodeCommitRoleWasRefused');
+  },
 };
 
 // Any other reason, also one this version does not know, is a refusal by the
@@ -224,20 +247,23 @@ const INVALID_REASONS: Record<string, string> = {
 const invalidReasonText = (reason: string | null) =>
   typeof reason === 'string' && Object.hasOwn(INVALID_REASONS, reason)
     ? INVALID_REASONS[reason]
-    : 'the provider refused the connection';
+    : uiI18n.t('aidlcSourceCard.theProviderRefusedTheConnection');
 
 // A valid connection in words. Only an Owner is told whose identity or which
 // installation stands behind it.
 const activeText = ({ authType, delegatedBy, installationAccount }: MethodologyConnection) => {
   if (authType === 'github-app') {
     return installationAccount
-      ? `Connected through the GitHub App, installation of ${installationAccount}`
-      : 'Connected through the GitHub App';
+      ? uiI18n.t('aidlcSourceCard.connectedThroughTheGitHubAppInstallationOf', {
+          installationAccount,
+        })
+      : uiI18n.t('aidlcSourceCard.connectedThroughTheGitHubApp');
   }
-  if (authType === 'codecommit-role') return 'Connected through the CodeCommit role';
+  if (authType === 'codecommit-role')
+    return uiI18n.t('aidlcSourceCard.connectedThroughTheCodeCommitRole');
   return delegatedBy
-    ? `Connected with the identity of ${delegatedBy}`
-    : 'Connected with a delegated identity';
+    ? uiI18n.t('aidlcSourceCard.connectedWithTheIdentityOfDelegatedBy', { delegatedBy })
+    : uiI18n.t('aidlcSourceCard.connectedWithADelegatedIdentity');
 };
 
 // The state of the connection of one saved reference, on one line. A reference
@@ -250,6 +276,7 @@ function ConnectionState({
   connection: MethodologyConnection | undefined;
   editable: boolean;
 }) {
+  const { t: translate } = useTranslation();
   if (connection?.status === 'active') {
     return (
       <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
@@ -264,10 +291,13 @@ function ConnectionState({
   return (
     <Alert tone="warning" className="gap-2 px-3 py-1.5 text-xs leading-5">
       {connection?.status === 'invalid'
-        ? `Connection no longer valid: ${invalidReasonText(connection.invalidReason)}.${
-            editable ? ' Save to connect it again.' : ''
-          }`
-        : `Not connected.${editable ? ' Save to connect it.' : ''}`}
+        ? translate('aidlcSourceCard.connectionNoLongerValidValueValueNext', {
+            value: invalidReasonText(connection.invalidReason),
+            valueNext: editable ? translate('aidlcSourceCard.saveToConnectItAgain') : '',
+          })
+        : translate('aidlcSourceCard.notConnectedValue', {
+            value: editable ? translate('aidlcSourceCard.saveToConnectIt') : '',
+          })}
     </Alert>
   );
 }
@@ -305,6 +335,7 @@ function ReferenceInputs({
   beforeConnect,
   connectionState,
 }: ReferenceInputsProps) {
+  const { t } = useTranslation();
   const [picking, setPicking] = useState(false);
   const id = `aidlc-reference-${draft.id}`;
   const { connection } = draft;
@@ -322,10 +353,10 @@ function ReferenceInputs({
   // The list stays open after a pick: the pick shows above it, and closing the
   // list under a keyboard user would drop the focus.
   const repositoryAction = picking
-    ? 'Close repository list'
+    ? t('aidlcSourceCard.closeRepositoryList')
     : draft.repository
-      ? 'Change repository'
-      : 'Choose repository';
+      ? t('aidlcSourceCard.changeRepository')
+      : t('aidlcSourceCard.chooseRepository');
 
   const setKind = (kind: ReferenceKind) => {
     setPicking(false);
@@ -370,17 +401,19 @@ function ReferenceInputs({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {allowUpstream && <SelectItem value="upstream">AI-DLC upstream</SelectItem>}
+            {allowUpstream && (
+              <SelectItem value="upstream">{t('aidlcSourceCard.aiDLCUpstream')}</SelectItem>
+            )}
             <SelectItem value="provider" disabled={options.length === 0}>
-              Repository of a connected provider
+              {t('aidlcSourceCard.repositoryOfAConnectedProvider')}
             </SelectItem>
-            <SelectItem value="url">Public HTTPS URL</SelectItem>
+            <SelectItem value="url">{t('aidlcSourceCard.publicHTTPSURL')}</SelectItem>
           </SelectContent>
         </Select>
         {draft.kind === 'upstream' && (
           <p className="text-2xs text-muted-foreground">
-            <span className="font-mono">awslabs/aidlc-workflows</span> at its newest stable release
-            tag.
+            <span className="font-mono">awslabs/aidlc-workflows</span>{' '}
+            {t('aidlcSourceCard.atItsNewestStableReleaseTag')}
           </p>
         )}
       </div>
@@ -389,12 +422,12 @@ function ReferenceInputs({
         <>
           <div className="space-y-1.5">
             <Label htmlFor={`${id}-provider`} className="text-xs">
-              Provider
+              {t('aidlcSourceCard.provider')}
             </Label>
             <Select value={connection.key} onValueChange={setProvider} disabled={disabled}>
               <SelectTrigger
                 id={`${id}-provider`}
-                aria-label={`${name} provider`}
+                aria-label={uiI18n.t('aidlcSourceCard.nameProvider', { name })}
                 className="h-9 text-sm"
               >
                 <SelectValue />
@@ -411,7 +444,7 @@ function ReferenceInputs({
           {authOptions.length > 1 && (
             <div className="space-y-1.5">
               <Label htmlFor={`${id}-connection`} className="text-xs">
-                Connection
+                {t('aidlcSourceCard.connection')}
               </Label>
               {/* Changing the way keeps the repository: the save tells whether
                   the new way reaches it. */}
@@ -424,10 +457,10 @@ function ReferenceInputs({
               >
                 <SelectTrigger
                   id={`${id}-connection`}
-                  aria-label={`${name} connection`}
+                  aria-label={uiI18n.t('aidlcSourceCard.nameConnection', { name })}
                   className="h-9 text-sm"
                 >
-                  <SelectValue placeholder="Space default" />
+                  <SelectValue placeholder={t('aidlcSourceCard.spaceDefault')} />
                 </SelectTrigger>
                 <SelectContent>
                   {authOptions.map((option) => (
@@ -440,20 +473,25 @@ function ReferenceInputs({
             </div>
           )}
           <div className="space-y-1.5 sm:col-span-2">
-            <p className="text-xs font-medium leading-none">Repository</p>
+            <p className="text-xs font-medium leading-none">{t('space.repository')}</p>
             <div className="flex flex-wrap items-center gap-2">
               {draft.repository ? (
                 <span className="min-w-0 truncate font-mono text-sm" title={draft.repository}>
                   {repoDisplayName(connection.provider, draft.repository)}
                 </span>
               ) : (
-                <span className="text-sm text-muted-foreground">No repository chosen</span>
+                <span className="text-sm text-muted-foreground">
+                  {t('aidlcSourceCard.noRepositoryChosen')}
+                </span>
               )}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                aria-label={`${repositoryAction} for ${name.toLowerCase()}`}
+                aria-label={uiI18n.t('aidlcSourceCard.repositoryactionForValue', {
+                  repositoryAction,
+                  value: name.toLowerCase(),
+                })}
                 aria-expanded={picking}
                 onClick={togglePicker}
                 disabled={disabled}
@@ -464,7 +502,7 @@ function ReferenceInputs({
             {picking &&
               !disabled &&
               (repoSource ? (
-                <div role="group" aria-label={`${name} repository`}>
+                <div role="group" aria-label={uiI18n.t('aidlcSourceCard.nameRepository', { name })}>
                   <GitRepoSelect
                     provider={connection.provider}
                     instance={connection.instance}
@@ -475,7 +513,7 @@ function ReferenceInputs({
                   />
                 </div>
               ) : (
-                <p className="text-xs text-muted-foreground">Loading repositories...</p>
+                <p className="text-xs text-muted-foreground">{t('git.loadingList')}</p>
               ))}
           </div>
         </>
@@ -484,11 +522,11 @@ function ReferenceInputs({
       {draft.kind === 'url' && (
         <div className="space-y-1.5">
           <Label htmlFor={`${id}-url`} className="text-xs">
-            Repository URL
+            {t('aidlcSourceCard.repositoryURL')}
           </Label>
           <Input
             id={`${id}-url`}
-            aria-label={`${name} repository URL`}
+            aria-label={uiI18n.t('aidlcSourceCard.nameRepositoryURL', { name })}
             aria-describedby={`${id}-url-help`}
             value={draft.repository}
             onChange={(e) => onChange({ ...draft, repository: e.target.value })}
@@ -497,7 +535,7 @@ function ReferenceInputs({
             disabled={disabled}
           />
           <p id={`${id}-url-help`} className="text-2xs text-muted-foreground">
-            An https:// URL of a public repository, without a user name, a password or a token.
+            {t('aidlcSourceCard.anHttpsURLOfAPublicRepository')}
           </p>
         </div>
       )}
@@ -505,21 +543,20 @@ function ReferenceInputs({
       {draft.kind !== 'upstream' && (
         <div className="space-y-1.5">
           <Label htmlFor={`${id}-ref`} className="text-xs">
-            Ref
+            {t('aidlcSourceCard.ref')}
           </Label>
           <Input
             id={`${id}-ref`}
-            aria-label={`${name} ref`}
+            aria-label={uiI18n.t('aidlcSourceCard.nameRef', { name })}
             aria-describedby={`${id}-ref-help`}
             value={draft.ref}
             onChange={(e) => onChange({ ...draft, ref: e.target.value })}
-            placeholder="Newest stable release tag or default branch"
+            placeholder={t('aidlcSourceCard.newestStableReleaseTagOrDefaultBranch')}
             className="h-9 font-mono text-sm placeholder:font-sans disabled:cursor-default"
             disabled={disabled}
           />
           <p id={`${id}-ref-help`} className="text-2xs text-muted-foreground">
-            A tag, a branch or a commit. Empty means the newest stable release tag, or the default
-            branch of a repository that has none.
+            {t('aidlcSourceCard.aTagABranchOrACommit')}
           </p>
         </div>
       )}
@@ -538,6 +575,7 @@ function ReferenceText({
   reference: AidlcSourceReference;
   connections: MethodologyConnection[];
 }) {
+  const { t } = useTranslation();
   const { provider, repository, ref } = reference;
   return (
     <div className="space-y-1">
@@ -549,7 +587,7 @@ function ReferenceText({
         {ref ? (
           <span className="font-mono">{ref}</span>
         ) : (
-          <span>newest stable release tag, or the default branch</span>
+          <span>{t('aidlcSourceCard.newestStableReleaseTagOrTheDefault')}</span>
         )}
       </p>
       {provider && (
@@ -566,6 +604,7 @@ export function AidlcSourceCard({
   canEdit,
   onProjectUpdated,
 }: Props) {
+  const { t } = useTranslation();
   // The form shows the saved setting until the owner edits it. The page renders
   // a cached space first and the fresh one after it, so a form that copied the
   // setting once would keep the stale copy. An edit belongs to the setting it
@@ -733,15 +772,15 @@ export function AidlcSourceCard({
   return (
     <SettingsCard
       icon={<Package />}
-      title="AI-DLC source"
+      title={t('aidlcSourceCard.aiDLCSource')}
       badge={
         saved.isDefault && (
           <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-2xs font-medium leading-4 text-muted-foreground">
-            Default
+            {t('intentConfigurationDialog.default')}
           </span>
         )
       }
-      description="Where this space's native intents take AI-DLC from. An intent keeps the AI-DLC it started with."
+      description={t('aidlcSourceCard.whereThisSpaceSNativeIntentsTake')}
     >
       {canEdit ? (
         <div className="space-y-4">
@@ -760,16 +799,15 @@ export function AidlcSourceCard({
           />
           {providers.length === 0 && (
             <p className="text-xs text-muted-foreground">
-              No provider is connected, because this space has no repositories. Add a repository on
-              the Source Control tab.
+              {t('aidlcSourceCard.noProviderIsConnectedBecauseThisSpace')}
             </p>
           )}
 
           <div className="space-y-3">
             <div className="space-y-1">
-              <p className="text-xs font-medium">Plugins</p>
+              <p className="text-xs font-medium">{t('aidlcSourceCard.plugins')}</p>
               <p className="text-2xs text-muted-foreground">
-                AI-DLC plugins composed over the source, in this order.
+                {t('aidlcSourceCard.aiDLCPluginsComposedOverTheSource')}
               </p>
             </div>
             {form.plugins.length > 0 && (
@@ -777,7 +815,7 @@ export function AidlcSourceCard({
                 {form.plugins.map((plugin, index) => (
                   <li key={plugin.id} className="space-y-3 rounded-lg border p-3">
                     <ReferenceInputs
-                      name={`Plugin ${index + 1}`}
+                      name={t('aidlcSourceCard.pluginValue', { value: index + 1 })}
                       draft={plugin}
                       onChange={setPlugin}
                       providers={providers}
@@ -792,7 +830,7 @@ export function AidlcSourceCard({
                       variant="ghost"
                       size="sm"
                       className="h-7 gap-1.5 px-2 text-muted-foreground hover:text-destructive"
-                      aria-label={`Remove plugin ${index + 1}`}
+                      aria-label={t('aidlcSourceCard.removePluginValue', { value: index + 1 })}
                       onClick={() =>
                         edit({
                           ...form,
@@ -801,7 +839,7 @@ export function AidlcSourceCard({
                       }
                       disabled={saving}
                     >
-                      <Trash2 className="h-3.5 w-3.5" /> Remove plugin
+                      <Trash2 className="h-3.5 w-3.5" /> {t('aidlcSourceCard.removePlugin')}
                     </Button>
                   </li>
                 ))}
@@ -816,11 +854,12 @@ export function AidlcSourceCard({
                 onClick={addPlugin}
                 disabled={saving || form.plugins.length >= MAX_PLUGINS}
               >
-                <Plus className="h-3.5 w-3.5" /> Add plugin
+                <Plus className="h-3.5 w-3.5" /> {t('aidlcSourceCard.addPlugin')}
               </Button>
               {form.plugins.length >= MAX_PLUGINS && (
                 <span className="text-2xs text-muted-foreground">
-                  A space has at most {MAX_PLUGINS} plugins.
+                  {t('aidlcSourceCard.aSpaceHasAtMost')} {MAX_PLUGINS}{' '}
+                  {t('aidlcSourceCard.plugins2')}
                 </span>
               )}
             </div>
@@ -836,11 +875,11 @@ export function AidlcSourceCard({
                 className="mt-0.5 size-4 shrink-0 accent-primary"
               />
               <span>
-                I confirm that this space may read these repositories with my connected identity:{' '}
+                {t('aidlcSourceCard.iConfirmThatThisSpaceMayRead')}{' '}
                 {delegated
                   .map(({ provider, repository }) => repoDisplayName(provider, repository))
                   .join(', ')}
-                . It is used only to install the methodology for native intents.
+                {uiI18n.t('aidlcSourceCard.itIsUsedOnlyToInstallThe')}
               </span>
             </label>
           )}
@@ -849,7 +888,7 @@ export function AidlcSourceCard({
             onClick={save}
             disabled={!complete || !(changed || reconnects) || (delegated.length > 0 && !confirmed)}
             saving={saving}
-            label="Save AI-DLC source"
+            label={t('aidlcSourceCard.saveAIDLCSource')}
             result={result}
             errorMessage={error}
           />
@@ -857,13 +896,13 @@ export function AidlcSourceCard({
       ) : (
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <p className="text-xs font-medium">Source</p>
+            <p className="text-xs font-medium">{t('toolsRegistry.source')}</p>
             <ReferenceText reference={saved} connections={savedConnections} />
           </div>
           <div className="space-y-1.5">
-            <p className="text-xs font-medium">Plugins</p>
+            <p className="text-xs font-medium">{t('aidlcSourceCard.plugins')}</p>
             {saved.plugins.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No plugins</p>
+              <p className="text-xs text-muted-foreground">{t('aidlcSourceCard.noPlugins')}</p>
             ) : (
               <ol className="space-y-2">
                 {saved.plugins.map((plugin) => (

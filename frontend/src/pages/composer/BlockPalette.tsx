@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Badge } from '@/components/ui/badge';
@@ -27,6 +28,7 @@ function titleCase(s: string): string {
 }
 
 export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockPaletteProps) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [filter, setFilter] = useState('');
   const [phaseFilter, setPhaseFilter] = useState(ALL_PHASES);
@@ -55,14 +57,14 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
   return (
     <div className="w-full border rounded-lg flex flex-col bg-muted/40">
       <div className="border-b p-2.5 bg-muted/30">
-        <p className="text-xs font-medium">Library stages</p>
+        <p className="text-xs font-medium">{t('blockPalette.libraryStages')}</p>
         <div className="mt-2 flex items-center gap-2">
           <Select value={phaseFilter} onValueChange={setPhaseFilter}>
             <SelectTrigger className="h-7 w-28 text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={ALL_PHASES}>All phases</SelectItem>
+              <SelectItem value={ALL_PHASES}>{t('blockPalette.allPhases')}</SelectItem>
               {phaseOptions.map((phase) => (
                 <SelectItem key={phase} value={phase}>
                   {titleCase(phase)}
@@ -71,7 +73,7 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
             </SelectContent>
           </Select>
           <Input
-            placeholder="Filter stages…"
+            placeholder={t('blockPalette.filterStages')}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             className="h-7 min-w-0 flex-1 text-xs"
@@ -80,7 +82,9 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
       </div>
       <div className="flex max-h-[36rem] flex-col gap-2 overflow-y-auto p-2">
         {filteredStages.length === 0 && (
-          <p className="text-xs text-muted-foreground py-4 text-center">No stages match.</p>
+          <p className="text-xs text-muted-foreground py-4 text-center">
+            {t('blockPalette.noStagesMatch')}
+          </p>
         )}
         {filteredStages.map((stage) => {
           const placed = placedStageIds.has(stage.id);
@@ -108,12 +112,12 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
                 <span className="font-medium truncate">{stage.name}</span>
                 {stage.readOnly && (
                   <Badge variant="outline" className="h-4 px-1 text-[8px] shrink-0">
-                    SYSTEM
+                    {t('blockLibrary.system')}
                   </Badge>
                 )}
                 {placed && (
                   <Badge variant="secondary" className="h-4 px-1 text-[8px] shrink-0">
-                    placed
+                    {t('blockPalette.placed')}
                   </Badge>
                 )}
                 <span className="ml-auto flex items-center gap-0.5 shrink-0">
@@ -121,8 +125,8 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
                     variant="ghost"
                     size="icon"
                     className="h-5 w-5 opacity-0 group-hover:opacity-100 transition-opacity"
-                    title="Open in Block Library"
-                    aria-label={`Open ${stage.name} in Block Library`}
+                    title={t('blockPalette.openInBlockLibrary')}
+                    aria-label={t('blockPalette.openNameInBlockLibrary', { name: stage.name })}
                     onClick={(e) => {
                       e.stopPropagation();
                       navigate(`/blocks/stage/${stage.id}`);
@@ -134,8 +138,8 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
                     variant="ghost"
                     size="icon"
                     className="h-5 w-5"
-                    title="Add to workflow"
-                    aria-label={`Add ${stage.name} to workflow`}
+                    title={t('blockPalette.addToWorkflow')}
+                    aria-label={t('blockPalette.addNameToWorkflow', { name: stage.name })}
                     onClick={(e) => {
                       e.stopPropagation();
                       onAdd(stage.id);
@@ -149,7 +153,7 @@ export function BlockPalette({ stages, placedStageIds, readOnly, onAdd }: BlockP
               {defaultGrouping && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-[10px] text-muted-foreground">
                   <span>
-                    <span className="opacity-70">Recommended:</span>{' '}
+                    <span className="opacity-70">{t('agentTab.recommended')}</span>{' '}
                     <span className="font-medium text-foreground/80">
                       {titleCase(defaultGrouping)}
                     </span>

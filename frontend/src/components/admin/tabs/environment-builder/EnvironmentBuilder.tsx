@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useMemo, useState } from 'react';
 import {
   Box,
@@ -86,24 +88,44 @@ const distributionName = (tool: ManagedTool, version: ManagedToolVersion | null 
 
 const ENVIRONMENT_PROCESS_STEPS = [
   {
-    label: 'Define',
-    description: 'Choose the base, tools, and optional settings.',
+    get label() {
+      return uiI18n.t('toolsRegistry.define');
+    },
+    get description() {
+      return uiI18n.t('environmentBuilder.chooseTheBaseToolsAndOptionalSettings');
+    },
   },
   {
-    label: 'Build',
-    description: 'CodeBuild composes the immutable environment image.',
+    get label() {
+      return uiI18n.t('toolsRegistry.build');
+    },
+    get description() {
+      return uiI18n.t('environmentBuilder.codebuildComposesTheImmutableEnvironmentImage');
+    },
   },
   {
-    label: 'Check',
-    description: 'Automatic image and package checks run.',
+    get label() {
+      return uiI18n.t('toolsRegistry.check');
+    },
+    get description() {
+      return uiI18n.t('environmentBuilder.automaticImageAndPackageChecksRun');
+    },
   },
   {
-    label: 'Verify',
-    description: 'The platform starts the runtime and validates its behavior.',
+    get label() {
+      return uiI18n.t('environmentBuilder.verify');
+    },
+    get description() {
+      return uiI18n.t('environmentBuilder.thePlatformStartsTheRuntimeAndValidates');
+    },
   },
   {
-    label: 'Publish',
-    description: 'Make the revision available to projects.',
+    get label() {
+      return uiI18n.t('toolsRegistry.publish');
+    },
+    get description() {
+      return uiI18n.t('environmentBuilder.makeTheRevisionAvailableToProjects');
+    },
   },
 ] as const;
 
@@ -126,6 +148,7 @@ function KeyValueListEditor({
   addLabel: string;
   disabled: boolean;
 }) {
+  const { t } = useTranslation();
   const update = (index: number, patch: Partial<KeyValueEntry>) =>
     onChange(entries.map((entry, current) => (current === index ? { ...entry, ...patch } : entry)));
 
@@ -169,7 +192,10 @@ function KeyValueListEditor({
             size="icon"
             variant="ghost"
             className="h-8 w-8 text-muted-foreground hover:text-destructive"
-            aria-label={`Remove ${nameLabel.toLowerCase()} ${index + 1}`}
+            aria-label={t('environmentBuilder.removeValueValueNext', {
+              value: nameLabel.toLowerCase(),
+              valueNext: index + 1,
+            })}
             disabled={disabled}
             onClick={() => onChange(entries.filter((_, current) => current !== index))}
           >
@@ -201,6 +227,7 @@ function CommandListEditor({
   onChange: (commands: string[]) => void;
   disabled: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="space-y-2.5">
       {commands.map((command, index) => (
@@ -209,11 +236,11 @@ function CommandListEditor({
           className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 rounded-lg border bg-background p-2.5"
         >
           <Label htmlFor={`build-command-${index}`} className="sr-only">
-            Build command {index + 1}
+            {t('environmentBuilder.buildCommand')} {index + 1}
           </Label>
           <Input
             id={`build-command-${index}`}
-            aria-label={`Build command ${index + 1}`}
+            aria-label={t('environmentBuilder.buildCommandValue', { value: index + 1 })}
             value={command}
             onChange={(event) =>
               onChange(
@@ -229,7 +256,7 @@ function CommandListEditor({
             size="icon"
             variant="ghost"
             className="h-8 w-8 text-muted-foreground hover:text-destructive"
-            aria-label={`Remove build command ${index + 1}`}
+            aria-label={t('environmentBuilder.removeBuildCommandValue', { value: index + 1 })}
             disabled={disabled}
             onClick={() => onChange(commands.filter((_, current) => current !== index))}
           >
@@ -246,7 +273,7 @@ function CommandListEditor({
         onClick={() => onChange([...commands, ''])}
       >
         <Plus className="h-3.5 w-3.5" />
-        Add command
+        {t('environmentBuilder.addCommand')}
       </Button>
     </div>
   );
@@ -268,6 +295,7 @@ export function EnvironmentBuilder({
   actionDisabled,
   onAction,
 }: Props) {
+  const { t } = useTranslation();
   // Only builds for the environment's architecture are selectable; an x86_64
   // environment sees each tool's x86_64 versions and x86_64 recommendation.
   const architecture = formArchitecture(form);
@@ -394,19 +422,19 @@ export function EnvironmentBuilder({
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_280px] xl:items-start">
         <div className="min-w-0 space-y-4">
           <Section
-            title="Environment details"
-            description="Use a name people will recognize when assigning this environment to a space."
+            title={t('environmentBuilder.environmentDetails')}
+            description={t('environmentBuilder.useANamePeopleWillRecognizeWhen')}
           >
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="environment-name" className="text-xs">
-                  Name
+                  {t('composer.name')}
                 </Label>
                 <Input
                   id="environment-name"
                   value={form.name}
                   onChange={(event) => onChange({ ...form, name: event.target.value })}
-                  placeholder="Java services"
+                  placeholder={t('environmentBuilder.javaServices')}
                   disabled={disabled}
                   className="h-9 text-sm"
                 />
@@ -414,8 +442,10 @@ export function EnvironmentBuilder({
               {showId && (
                 <div className="space-y-1.5">
                   <Label htmlFor="environment-id" className="text-xs">
-                    Environment ID{' '}
-                    <span className="font-normal text-muted-foreground">(optional)</span>
+                    {t('environmentBuilder.environmentID')}{' '}
+                    <span className="font-normal text-muted-foreground">
+                      {t('common.optional')}
+                    </span>
                   </Label>
                   <Input
                     id="environment-id"
@@ -427,20 +457,24 @@ export function EnvironmentBuilder({
                   />
                   <p className="text-[11px] text-muted-foreground">
                     {form.environmentId.trim()
-                      ? `Saved as ${environmentIdPreview(form.environmentId)}`
-                      : `Generated as ${environmentIdPreview(form.name)}`}
+                      ? t('environmentBuilder.savedAsValue', {
+                          value: environmentIdPreview(form.environmentId),
+                        })
+                      : t('environmentBuilder.generatedAsValue', {
+                          value: environmentIdPreview(form.name),
+                        })}
                   </p>
                 </div>
               )}
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="environment-description" className="text-xs">
-                  Description
+                  {t('common.description')}
                 </Label>
                 <Textarea
                   id="environment-description"
                   value={form.description}
                   onChange={(event) => onChange({ ...form, description: event.target.value })}
-                  placeholder="What this environment is for and who should use it."
+                  placeholder={t('environmentBuilder.whatThisEnvironmentIsForAndWho')}
                   disabled={disabled}
                   className="min-h-20 resize-y text-sm"
                 />
@@ -449,13 +483,13 @@ export function EnvironmentBuilder({
           </Section>
 
           <Section
-            title="Base environment"
-            description="Start from a published environment. Its runtime and tools are inherited."
+            title={t('environmentBuilder.baseEnvironment')}
+            description={t('environmentBuilder.startFromAPublishedEnvironmentItsRuntime')}
           >
             <div className="space-y-3">
               <div className="max-w-md space-y-1.5">
                 <Label htmlFor="environment-base" className="text-xs">
-                  Base
+                  {t('environmentBuilder.base')}
                 </Label>
                 <Select
                   value={form.baseEnvironmentId}
@@ -465,7 +499,7 @@ export function EnvironmentBuilder({
                   disabled={disabled}
                 >
                   <SelectTrigger id="environment-base" className="h-9 text-sm">
-                    <SelectValue placeholder="Choose a base environment" />
+                    <SelectValue placeholder={t('environmentBuilder.chooseABaseEnvironment')} />
                   </SelectTrigger>
                   <SelectContent>
                     {baseOptions.map((environment) => (
@@ -500,7 +534,7 @@ export function EnvironmentBuilder({
                 )}
               {!showId && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>Compute</span>
+                  <span>{t('environmentBuilder.compute')}</span>
                   <ComputeBadge compute={form.compute} />
                 </div>
               )}
@@ -512,11 +546,11 @@ export function EnvironmentBuilder({
                     <Layers3 className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
                     <div className="min-w-0">
                       <p className="text-xs font-medium">
-                        Inherited from {baseEnvironment?.name ?? 'the selected base'}
+                        {t('environmentBuilder.inheritedFrom')}{' '}
+                        {baseEnvironment?.name ?? uiI18n.t('environmentBuilder.selectedBase')}
                       </p>
                       <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                        Protected runtime behavior remains unchanged. Add or override catalog tools
-                        below.
+                        {t('environmentBuilder.protectedRuntimeBehaviorRemainsUnchangedAddOr')}
                       </p>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         <Badge variant="secondary" className="text-[10px]">
@@ -536,18 +570,20 @@ export function EnvironmentBuilder({
                 </div>
               ) : (
                 <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-                  The selected base does not have a published revision.
+                  {t('environmentBuilder.theSelectedBaseDoesNotHaveA')}
                 </div>
               )}
             </div>
           </Section>
 
           <Section
-            title="Tools"
-            description="Add published tools. Dependencies are included automatically."
+            title={t('environmentsTab.tools')}
+            description={t(
+              'environmentBuilder.addPublishedToolsDependenciesAreIncludedAutomatically',
+            )}
             badge={
               <Badge variant="secondary" className="text-[10px]">
-                {selectedSummary.length} included
+                {selectedSummary.length} {t('environmentBuilder.included')}
               </Badge>
             }
           >
@@ -556,10 +592,10 @@ export function EnvironmentBuilder({
                 <div className="relative min-w-0 flex-1">
                   <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
                   <Input
-                    aria-label="Search tools"
+                    aria-label={t('toolsRegistry.searchTools')}
                     value={toolSearch}
                     onChange={(event) => setToolSearch(event.target.value)}
-                    placeholder="Search tools, publishers or categories"
+                    placeholder={t('environmentBuilder.searchToolsPublishersOrCategories')}
                     className="h-9 pl-8 text-xs"
                   />
                 </div>
@@ -572,7 +608,7 @@ export function EnvironmentBuilder({
                     aria-pressed={toolFilter === 'all'}
                     onClick={() => setToolFilter('all')}
                   >
-                    All
+                    {t('intent.all')}
                   </Button>
                   <Button
                     type="button"
@@ -582,7 +618,7 @@ export function EnvironmentBuilder({
                     aria-pressed={toolFilter === 'included'}
                     onClick={() => setToolFilter('included')}
                   >
-                    Included
+                    {t('environmentBuilder.included2')}
                   </Button>
                 </div>
               </div>
@@ -630,25 +666,27 @@ export function EnvironmentBuilder({
                               <span className="text-xs font-semibold">{tool.name}</span>
                               {inheritedTool && !selected && (
                                 <Badge variant="secondary" className="text-[9px]">
-                                  Inherited
+                                  {t('environmentBuilder.inherited')}
                                 </Badge>
                               )}
                               {selected && (
                                 <Badge variant="outline" className="text-[9px]">
-                                  Added here
+                                  {t('environmentBuilder.addedHere')}
                                 </Badge>
                               )}
                               {required && (
                                 <Badge variant="secondary" className="text-[9px]">
-                                  Required
+                                  {t('common.required')}
                                 </Badge>
                               )}
                             </div>
                             <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
                               {required
-                                ? `Added automatically for ${[
-                                    ...(composition.requiredBy.get(tool.toolId) ?? []),
-                                  ].join(', ')}`
+                                ? t('environmentBuilder.addedAutomaticallyForValue', {
+                                    value: [
+                                      ...(composition.requiredBy.get(tool.toolId) ?? []),
+                                    ].join(', '),
+                                  })
                                 : `${displayedPublisher} · ${tool.category}`}
                             </p>
                             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
@@ -684,7 +722,9 @@ export function EnvironmentBuilder({
                               }
                             >
                               <SelectTrigger
-                                aria-label={`${tool.name} version`}
+                                aria-label={uiI18n.t('environmentBuilder.nameVersion', {
+                                  name: tool.name,
+                                })}
                                 className="h-8 w-48 text-xs"
                               >
                                 <SelectValue />
@@ -692,14 +732,14 @@ export function EnvironmentBuilder({
                               <SelectContent>
                                 {inheritedTool && (
                                   <SelectItem value="inherit">
-                                    Base · {inheritedTool.version}
+                                    {t('environmentBuilder.base2')} {inheritedTool.version}
                                   </SelectItem>
                                 )}
                                 {versions.map((version) => (
                                   <SelectItem key={version.versionId} value={version.versionId}>
                                     {distributionName(tool, version)} · {version.definition.version}
                                     {version.versionId === tool.recommendedVersionId
-                                      ? ' · recommended'
+                                      ? uiI18n.t('environmentBuilder.recommended')
                                       : ''}
                                   </SelectItem>
                                 ))}
@@ -709,7 +749,7 @@ export function EnvironmentBuilder({
                           {required ? (
                             <div className="flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-[10px] font-medium text-muted-foreground">
                               <Check className="h-3 w-3" />
-                              Automatic
+                              {t('environmentBuilder.automatic')}
                             </div>
                           ) : selected ? (
                             <Button
@@ -719,26 +759,28 @@ export function EnvironmentBuilder({
                               className="gap-1.5"
                               disabled={disabled}
                               aria-label={
-                                inheritedTool ? `Use base ${tool.name}` : `Remove ${tool.name}`
+                                inheritedTool
+                                  ? t('environmentBuilder.useBaseName', { name: tool.name })
+                                  : t('account.removeDevice', { name: tool.name })
                               }
                               onClick={() => setVersion(tool, null)}
                             >
                               {inheritedTool ? (
                                 <>
                                   <Layers3 className="h-3.5 w-3.5" />
-                                  Use base
+                                  {t('environmentBuilder.useBase')}
                                 </>
                               ) : (
                                 <>
                                   <Trash2 className="h-3.5 w-3.5" />
-                                  Remove
+                                  {t('account.remove')}
                                 </>
                               )}
                             </Button>
                           ) : inheritedTool ? (
                             <div className="flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-[10px] font-medium text-muted-foreground">
                               <Check className="h-3 w-3" />
-                              Included
+                              {t('environmentBuilder.included2')}
                             </div>
                           ) : (
                             <Button
@@ -747,11 +789,11 @@ export function EnvironmentBuilder({
                               variant="outline"
                               className="gap-1.5"
                               disabled={disabled || !recommended}
-                              aria-label={`Add ${tool.name}`}
+                              aria-label={t('keys.addLabel', { name: tool.name })}
                               onClick={() => setVersion(tool, recommended?.versionId ?? null)}
                             >
                               <PackagePlus className="h-3.5 w-3.5" />
-                              Add
+                              {t('jira.addAction')}
                             </Button>
                           )}
                         </div>
@@ -759,8 +801,11 @@ export function EnvironmentBuilder({
                       {(effective?.definition.dependencies.length ?? 0) > 0 && (
                         <div className="mt-2 flex items-start gap-1.5 border-t pt-2 text-[10px] text-muted-foreground">
                           <Info className="mt-px h-3 w-3 shrink-0" />
-                          Requires {effective?.definition.dependencies.join(', ')}. Missing
-                          dependencies use their recommended published version.
+                          {t('environmentBuilder.requires')}{' '}
+                          {effective?.definition.dependencies.join(', ')}
+                          {uiI18n.t(
+                            'environmentBuilder.missingDependenciesUseTheirRecommendedPublishedVersion',
+                          )}
                         </div>
                       )}
                     </div>
@@ -770,12 +815,14 @@ export function EnvironmentBuilder({
                   <div className="rounded-xl border border-dashed px-4 py-8 text-center">
                     <Wrench className="mx-auto h-5 w-5 text-muted-foreground/60" />
                     <p className="mt-2 text-xs font-medium">
-                      {tools.length === 0 ? 'No published tools yet' : 'No tools match this view'}
+                      {tools.length === 0
+                        ? t('environmentBuilder.noPublishedToolsYet')
+                        : t('environmentBuilder.noToolsMatchThisView')}
                     </p>
                     <p className="mt-1 text-[11px] text-muted-foreground">
                       {tools.length === 0
-                        ? 'Publish a tool version before composing an environment.'
-                        : 'Try another search or show all tools.'}
+                        ? t('environmentBuilder.publishAToolVersionBeforeComposingAn')
+                        : t('environmentBuilder.tryAnotherSearchOrShowAllTools')}
                     </p>
                   </div>
                 )}
@@ -793,9 +840,11 @@ export function EnvironmentBuilder({
                   <span className="flex items-start gap-3">
                     <Settings2 className="mt-0.5 h-4 w-4 text-muted-foreground" />
                     <span>
-                      <span className="block text-sm font-semibold">Advanced settings</span>
+                      <span className="block text-sm font-semibold">
+                        {t('environmentBuilder.advancedSettings')}
+                      </span>
                       <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
-                        Exact Debian packages, non-secret variables, and restricted build commands.
+                        {t('environmentBuilder.exactDebianPackagesNonSecretVariablesAnd')}
                       </span>
                     </span>
                   </span>
@@ -818,28 +867,32 @@ export function EnvironmentBuilder({
                 <div className="space-y-5 border-t p-4">
                   <div className="space-y-2">
                     <div>
-                      <h5 className="text-xs font-semibold">Debian packages</h5>
+                      <h5 className="text-xs font-semibold">
+                        {t('environmentBuilder.debianPackages')}
+                      </h5>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        Every package needs an exact version.
+                        {t('environmentBuilder.everyPackageNeedsAnExactVersion')}
                       </p>
                     </div>
                     <KeyValueListEditor
                       entries={form.aptPackages}
                       onChange={(aptPackages) => onChange({ ...form, aptPackages })}
-                      nameLabel="Package name"
-                      valueLabel="Package version"
+                      nameLabel={t('environmentBuilder.packageName')}
+                      valueLabel={t('environmentBuilder.packageVersion')}
                       namePlaceholder="libssl-dev"
                       valuePlaceholder="3.0.17-1~deb12u2"
-                      addLabel="Add package"
+                      addLabel={t('environmentBuilder.addPackage')}
                       disabled={disabled}
                     />
                   </div>
 
                   <div className="space-y-2">
                     <div>
-                      <h5 className="text-xs font-semibold">Environment variables</h5>
+                      <h5 className="text-xs font-semibold">
+                        {t('toolsRegistry.environmentVariables')}
+                      </h5>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        Variables are visible to platform administrators. Do not add secrets.
+                        {t('environmentBuilder.variablesAreVisibleToPlatformAdministratorsDo')}
                       </p>
                     </div>
                     <KeyValueListEditor
@@ -847,21 +900,22 @@ export function EnvironmentBuilder({
                       onChange={(environmentVariables) =>
                         onChange({ ...form, environmentVariables })
                       }
-                      nameLabel="Variable name"
-                      valueLabel="Variable value"
+                      nameLabel={t('environmentBuilder.variableName')}
+                      valueLabel={t('environmentBuilder.variableValue')}
                       namePlaceholder="JAVA_HOME"
                       valuePlaceholder="/opt/runtime"
-                      addLabel="Add variable"
+                      addLabel={t('environmentBuilder.addVariable')}
                       disabled={disabled}
                     />
                   </div>
 
                   <div className="space-y-2">
                     <div>
-                      <h5 className="text-xs font-semibold">Build commands</h5>
+                      <h5 className="text-xs font-semibold">
+                        {t('environmentBuilder.buildCommands')}
+                      </h5>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        Commands run while the image is built. Protected runtime behavior cannot be
-                        changed.
+                        {t('environmentBuilder.commandsRunWhileTheImageIsBuilt')}
                       </p>
                     </div>
                     <CommandListEditor
@@ -880,27 +934,31 @@ export function EnvironmentBuilder({
           <div className="rounded-xl border bg-card p-4 shadow-sm">
             <div className="flex items-center gap-2">
               <CircleGauge className="h-4 w-4 text-primary" />
-              <h4 className="text-sm font-semibold">Composition</h4>
+              <h4 className="text-sm font-semibold">{t('environmentBuilder.composition')}</h4>
             </div>
             <div className="mt-4 space-y-3">
               <div className="flex items-start justify-between gap-3 text-xs">
-                <span className="text-muted-foreground">Base</span>
+                <span className="text-muted-foreground">{t('environmentBuilder.base')}</span>
                 <span className="text-right font-medium">
-                  {baseEnvironment?.name ?? 'Not selected'}
+                  {baseEnvironment?.name ?? t('environmentBuilder.notSelected')}
                 </span>
               </div>
               <div className="flex items-start justify-between gap-3 text-xs">
-                <span className="text-muted-foreground">Tools</span>
+                <span className="text-muted-foreground">{t('environmentsTab.tools')}</span>
                 <span className="font-medium">{selectedSummary.length}</span>
               </div>
               <div className="flex items-start justify-between gap-3 text-xs">
-                <span className="text-muted-foreground">Custom settings</span>
+                <span className="text-muted-foreground">
+                  {t('environmentBuilder.customSettings')}
+                </span>
                 <span className="font-medium">{customSettingCount}</span>
               </div>
 
               <div className="border-t pt-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">Projected image</span>
+                  <span className="text-xs text-muted-foreground">
+                    {t('environmentBuilder.projectedImage')}
+                  </span>
                   <span
                     className={cn(
                       'font-mono text-[10px] font-medium',
@@ -910,13 +968,13 @@ export function EnvironmentBuilder({
                     )}
                   >
                     {composition.projectedSize === null
-                      ? 'Available after tool builds'
+                      ? t('environmentBuilder.availableAfterToolBuilds')
                       : `${(composition.projectedSize / 1024 / 1024).toFixed(0)} / 2048 MiB`}
                   </span>
                 </div>
                 <Progress
                   value={progress}
-                  aria-label="Projected image size"
+                  aria-label={t('environmentBuilder.projectedImageSize')}
                   className={cn(
                     'mt-2 h-1.5',
                     composition.projectedSize !== null &&
@@ -929,7 +987,7 @@ export function EnvironmentBuilder({
               {selectedSummary.length > 0 && (
                 <div className="border-t pt-3">
                   <p className="mb-2 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                    Effective tools
+                    {t('environmentBuilder.effectiveTools')}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {selectedSummary.map(({ tool, version, inherited }) => (
@@ -949,7 +1007,7 @@ export function EnvironmentBuilder({
               {issues.length > 0 && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5">
                   <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200">
-                    Before saving
+                    {t('environmentBuilder.beforeSaving')}
                   </p>
                   <ul className="mt-1.5 space-y-1 text-[10px] leading-relaxed text-amber-800/90 dark:text-amber-200/90">
                     {issues.map((issue) => (
@@ -983,8 +1041,7 @@ export function EnvironmentBuilder({
             <div className="flex items-start gap-2">
               <Box className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               <p className="text-[10px] leading-relaxed text-muted-foreground">
-                Saving creates an immutable draft revision. Build and publish it from the Revisions
-                view when the definition is ready.
+                {t('environmentBuilder.savingCreatesAnImmutableDraftRevisionBuild')}
               </p>
             </div>
           </div>

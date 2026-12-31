@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { CSSProperties, Ref } from 'react';
 import { Plus, Minus, Maximize2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -37,6 +38,7 @@ export function GraphZoomControls({
   offset,
   ref,
 }: GraphZoomControlsProps) {
+  const { t: translate } = useTranslation();
   const style: CSSProperties = {};
   if (offset?.right) style.right = offset.right;
   if (offset?.bottom) style.bottom = offset.bottom;
@@ -45,7 +47,7 @@ export function GraphZoomControls({
     <div
       ref={ref}
       role="group"
-      aria-label="Graph zoom controls"
+      aria-label={translate('graphZoomControls.graphZoomControls')}
       style={style}
       className={cn(
         'absolute z-10 flex items-center gap-1 rounded-lg border bg-background/95 p-1 shadow-sm backdrop-blur-sm',
@@ -54,7 +56,12 @@ export function GraphZoomControls({
         'bottom-3 right-3 flex-row md:flex-col',
       )}
     >
-      <button type="button" onClick={onZoomIn} aria-label="Zoom in" className={ICON_BUTTON}>
+      <button
+        type="button"
+        onClick={onZoomIn}
+        aria-label={translate('graphZoomControls.zoomIn')}
+        className={ICON_BUTTON}
+      >
         <Plus className="h-4 w-4" />
       </button>
       <input
@@ -72,19 +79,24 @@ export function GraphZoomControls({
           const cy = viewBox.y + viewBox.height / 2;
           onViewBoxChange({ x: cx - newW / 2, y: cy - newH / 2, width: newW, height: newH });
         }}
-        aria-label="Zoom level"
-        title="Zoom level"
+        aria-label={translate('graphZoomControls.zoomLevel')}
+        title={translate('graphZoomControls.zoomLevel')}
         className={SLIDER}
       />
-      <button type="button" onClick={onZoomOut} aria-label="Zoom out" className={ICON_BUTTON}>
+      <button
+        type="button"
+        onClick={onZoomOut}
+        aria-label={translate('graphZoomControls.zoomOut')}
+        className={ICON_BUTTON}
+      >
         <Minus className="h-4 w-4" />
       </button>
       <div className="h-6 border-l md:my-0.5 md:h-auto md:w-6 md:border-l-0 md:border-t" />
       <button
         type="button"
         onClick={onFitToContent}
-        aria-label="Fit to content"
-        title="Fit to content (0)"
+        aria-label={translate('graphKeyboardHelp.fitToContent')}
+        title={translate('graphZoomControls.fitToContent0')}
         className={ICON_BUTTON}
       >
         <Maximize2 className="h-4 w-4" />

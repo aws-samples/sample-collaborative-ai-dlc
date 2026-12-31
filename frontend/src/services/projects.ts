@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { api, type ApiGetOptions } from './api';
 import { dropAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
@@ -357,7 +358,7 @@ async function listPages<T>(path: string, { signal }: ApiGetOptions = {}): Promi
   const items: T[] = [];
   let nextToken: string | null = null;
   do {
-    if (signal?.aborted) throw new DOMException('The request was aborted.', 'AbortError');
+    if (signal?.aborted) throw new DOMException(uiI18n.t('api.theRequestWasAborted'), 'AbortError');
     const pagePath: string = `${path}?paged=1${nextToken ? `&nextToken=${encodeURIComponent(nextToken)}` : ''}`;
     type Page = { items: T[]; nextToken: string | null } | T[];
     // Without options the request is exactly the plain GET.

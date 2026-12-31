@@ -1,14 +1,11 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { Loader2, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
-import {
-  isSsoAccessDeniedError,
-  SsoLoginTimeoutError,
-  SSO_ACCESS_DENIED_MESSAGE,
-  SSO_LOGIN_TIMEOUT_MESSAGE,
-} from '@/services/authErrors';
+import { isSsoAccessDeniedError, SsoLoginTimeoutError } from '@/services/authErrors';
 
 interface CallbackFailure {
   title: string;
@@ -16,15 +13,24 @@ interface CallbackFailure {
 }
 
 const accessDeniedFailure: CallbackFailure = {
-  title: 'Access denied',
-  message: SSO_ACCESS_DENIED_MESSAGE,
+  get title() {
+    return uiI18n.t('login.denied');
+  },
+  get message() {
+    return uiI18n.t('login.accessDenied');
+  },
 };
 const timeoutFailure: CallbackFailure = {
-  title: 'Sign-in timed out',
-  message: SSO_LOGIN_TIMEOUT_MESSAGE,
+  get title() {
+    return uiI18n.t('login.timeout');
+  },
+  get message() {
+    return uiI18n.t('login.timedOut');
+  },
 };
 
 export default function AuthCallback() {
+  const { t } = useTranslation();
   const { completeSsoLogin } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -39,8 +45,8 @@ export default function AuthCallback() {
         isSsoAccessDeniedError(reason)
           ? accessDeniedFailure
           : {
-              title: 'Sign-in failed',
-              message: description || 'Your enterprise identity provider did not complete sign-in.',
+              title: uiI18n.t('login.callbackFailed'),
+              message: description || uiI18n.t('login.providerFailed'),
             },
       );
       return;
@@ -60,9 +66,8 @@ export default function AuthCallback() {
               : reason instanceof SsoLoginTimeoutError
                 ? timeoutFailure
                 : {
-                    title: 'Sign-in failed',
-                    message:
-                      'Enterprise sign-in could not be completed. The request may have expired.',
+                    title: uiI18n.t('login.callbackFailed'),
+                    message: uiI18n.t('login.expired'),
                   },
           );
         }
@@ -84,7 +89,7 @@ export default function AuthCallback() {
             onClick={() => navigate('/login', { replace: true })}
           >
             <RotateCcw className="h-4 w-4" />
-            Try again
+            {t('notifications.tryAgain')}
           </Button>
         </div>
       </main>
@@ -95,7 +100,7 @@ export default function AuthCallback() {
     <main className="min-h-dvh flex items-center justify-center bg-background">
       <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
         <Loader2 className="h-4 w-4 animate-spin" />
-        Completing sign-in
+        {t('login.completing')}
       </div>
     </main>
   );

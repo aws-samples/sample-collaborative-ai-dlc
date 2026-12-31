@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -61,42 +63,42 @@ function BlockEditorHeading({
   readOnly: boolean;
   onBack: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <>
       <div className="flex items-center gap-3">
         <Button type="button" variant="ghost" size="sm" className="gap-1.5" onClick={onBack}>
           <ArrowLeft className="h-3.5 w-3.5" />
-          Back
+          {t('common.back')}
         </Button>
         <div className="h-5 w-px bg-border" />
         <h1 className="text-xl font-semibold tracking-tight">
-          {isNew ? `New ${label}` : name || label}
+          {isNew ? t('blockEditor.newLabel', { label }) : name || label}
         </h1>
         {releaseId ? (
           <Badge variant="outline" className="gap-1 text-[10px] ml-auto">
             <Package className="h-2.5 w-2.5" />
-            Release · read-only
+            {t('blockEditor.releaseReadOnly')}
           </Badge>
         ) : (
           readOnly && (
             <Badge variant="outline" className="gap-1 text-[10px] ml-auto">
               <Lock className="h-2.5 w-2.5" />
-              SYSTEM · read-only
+              {t('composer.system')}
             </Badge>
           )
         )}
       </div>
       {releaseId ? (
         <p className="text-xs text-muted-foreground">
-          This block is part of the immutable AI-DLC release{' '}
-          <span className="font-mono break-all">{releaseId}</span>, as intents pinned to it resolve
-          it. It cannot be edited here.
+          {t('blockEditor.thisBlockIsPartOfTheImmutable')}{' '}
+          <span className="font-mono break-all">{releaseId}</span>
+          {t('blockEditor.asIntentsPinnedToItResolveIt')}
         </p>
       ) : (
         readOnly && (
           <p className="text-xs text-muted-foreground">
-            This is a shipped baseline block and cannot be edited. Clone it to make changes (coming
-            soon).
+            {t('blockEditor.thisIsAShippedBaselineBlockAnd')}
           </p>
         )
       )}
@@ -111,18 +113,20 @@ function StagePickerNotice({
   pickerRelease: StageReferenceRelease;
   libraryReleaseId: string | null;
 }) {
+  const { t } = useTranslation();
   return (
     <p className="text-xs text-muted-foreground" data-testid="picker-release-note">
-      The pickers include {pickerRelease.label}
+      {t('blockEditor.thePickersInclude')} {pickerRelease.label}
       {pickerRelease.releaseId === libraryReleaseId
-        ? ', the selected version.'
-        : ', the stable release new intents pin.'}
-      A library block with the same id replaces the release&apos;s in those intents.
+        ? uiI18n.t('blockEditor.theSelectedVersion')
+        : uiI18n.t('blockEditor.theStableReleaseNewIntentsPin')}
+      {t('blockEditor.aLibraryBlockWithTheSameId')}
     </p>
   );
 }
 
 export default function BlockEditor() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { type: typeParam, id } = useParams<{ type: string; id: string }>();
   // `?release=<id>` opens a block from that AI-DLC release's closure instead
@@ -180,7 +184,7 @@ export default function BlockEditor() {
       setScript(detail.script);
     } catch (err) {
       if (generation === loadGeneration.current)
-        setError(err instanceof Error ? err.message : 'Failed to load block');
+        setError(err instanceof Error ? err.message : uiI18n.t('blockEditor.failedToLoadBlock'));
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
     }
@@ -217,7 +221,7 @@ export default function BlockEditor() {
         // stay empty and typed ids still save.
         if (!requestedPickerRelease) return;
         setPickerReleaseError(
-          err instanceof Error ? err.message : 'The selected AI-DLC version could not be loaded.',
+          err instanceof Error ? err.message : uiI18n.t('composer.versionError'),
         );
       })
       .finally(() => {
@@ -273,14 +277,14 @@ export default function BlockEditor() {
     setSuccess(null);
 
     const name = str('name').trim();
-    if (!name) return setError('Name is required.');
+    if (!name) return setError(t('composer.nameError'));
 
     const payload = buildPayload();
 
     if (isNew) {
       const newId = str('id').trim();
       if (!ID_RE.test(newId)) {
-        return setError('Id must be kebab-case (lowercase letters, digits, hyphens).');
+        return setError(t('blockEditor.idMustBeKebabCaseLowercaseLetters'));
       }
       payload.id = newId;
     }
@@ -294,18 +298,18 @@ export default function BlockEditor() {
         );
       } else {
         await blocksService.update(blockType, id!, payload);
-        setSuccess('Saved.');
+        setSuccess(t('composer.saved'));
         await load();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save block');
+      setError(err instanceof Error ? err.message : t('blockEditor.failedToSaveBlock'));
     } finally {
       setSaving(false);
     }
   };
 
   if (loading) {
-    return <div className="text-sm text-muted-foreground">Loading…</div>;
+    return <div className="text-sm text-muted-foreground">{t('wizard.loadingOption')}</div>;
   }
 
   return (
@@ -344,8 +348,7 @@ export default function BlockEditor() {
             role="alert"
             className="rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive"
           >
-            The selected AI-DLC version could not be loaded for stage references. Reload or choose
-            another version before saving this stage. {pickerReleaseError}
+            {t('blockEditor.theSelectedAIDLCVersionCouldNot')} {pickerReleaseError}
           </div>
         )}
         {success && (
@@ -357,17 +360,25 @@ export default function BlockEditor() {
 
         <Tabs defaultValue="overview" className="space-y-4">
           <TabsList className="flex h-auto flex-wrap">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="configuration">Configuration</TabsTrigger>
-            {isStage && <TabsTrigger value="responsibilities">Responsibilities</TabsTrigger>}
-            {(isStage || typeForm?.bodyLabel) && <TabsTrigger value="content">Content</TabsTrigger>}
-            {typeForm?.scriptLabel && <TabsTrigger value="script">Script</TabsTrigger>}
+            <TabsTrigger value="overview">{t('stageEditor.overview')}</TabsTrigger>
+            <TabsTrigger value="configuration">{t('blockEditor.configuration')}</TabsTrigger>
+            {isStage && (
+              <TabsTrigger value="responsibilities">
+                {t('stageEditor.responsibilities')}
+              </TabsTrigger>
+            )}
+            {(isStage || typeForm?.bodyLabel) && (
+              <TabsTrigger value="content">{t('graphNodePanel.content')}</TabsTrigger>
+            )}
+            {typeForm?.scriptLabel && (
+              <TabsTrigger value="script">{t('blockFields.script')}</TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent value="overview">
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">Overview</CardTitle>
+                <CardTitle className="text-sm">{t('stageEditor.overview')}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 {isNew && (
@@ -380,25 +391,25 @@ export default function BlockEditor() {
                       disabled={readOnly}
                     />
                     <p className="text-xs text-muted-foreground">
-                      Permanent identifier; lowercase letters, digits, hyphens.
+                      {t('blockEditor.permanentIdentifierLowercaseLettersDigitsHyphens')}
                     </p>
                   </div>
                 )}
                 <div className="grid gap-2">
-                  <Label>Name</Label>
+                  <Label>{t('composer.name')}</Label>
                   <Input
                     value={str('name')}
                     onChange={(e) => setField('name', e.target.value)}
-                    placeholder={`${labels.singular} name`}
+                    placeholder={uiI18n.t('blockEditor.blockName', { type: labels.singular })}
                     disabled={readOnly}
                   />
                 </div>
                 <div className="grid gap-2">
-                  <Label>Description</Label>
+                  <Label>{t('common.description')}</Label>
                   <Input
                     value={str('description')}
                     onChange={(e) => setField('description', e.target.value)}
-                    placeholder="One-line summary"
+                    placeholder={t('blockEditor.oneLineSummary')}
                     disabled={readOnly}
                   />
                 </div>
@@ -410,7 +421,7 @@ export default function BlockEditor() {
             <TabsContent value="responsibilities">
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-sm">Responsibilities</CardTitle>
+                  <CardTitle className="text-sm">{t('stageEditor.responsibilities')}</CardTitle>
                 </CardHeader>
                 <CardContent>
                   {readOnly ? (
@@ -436,7 +447,7 @@ export default function BlockEditor() {
             {isStage ? (
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-sm">Configuration</CardTitle>
+                  <CardTitle className="text-sm">{t('blockEditor.configuration')}</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   {pickerRelease && !readOnly && (
@@ -456,7 +467,7 @@ export default function BlockEditor() {
             ) : (
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-sm">Configuration</CardTitle>
+                  <CardTitle className="text-sm">{t('blockEditor.configuration')}</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {typeForm && typeForm.fields.length > 0 ? (
@@ -504,7 +515,7 @@ export default function BlockEditor() {
                     })
                   ) : (
                     <p className="text-sm text-muted-foreground">
-                      This block type has no additional configuration fields.
+                      {t('blockEditor.thisBlockTypeHasNoAdditionalConfiguration')}
                     </p>
                   )}
                 </CardContent>
@@ -517,7 +528,7 @@ export default function BlockEditor() {
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">
-                    {isStage ? 'Instructions' : typeForm!.bodyLabel}
+                    {isStage ? t('blockFields.instructions') : typeForm!.bodyLabel}
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-2">
@@ -563,7 +574,7 @@ export default function BlockEditor() {
         {!readOnly && (
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => navigate(backTo)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -571,7 +582,11 @@ export default function BlockEditor() {
                 saving || (isStage && (pickerReleaseLoading || Boolean(pickerReleaseError)))
               }
             >
-              {saving ? 'Saving…' : isNew ? `Create ${labels.singular}` : 'Save'}
+              {saving
+                ? t('jira.saving')
+                : isNew
+                  ? t('blockEditor.createSingular', { singular: labels.singular })
+                  : t('artifactCard.save')}
             </Button>
           </div>
         )}

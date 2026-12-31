@@ -12,6 +12,10 @@ import { GateAttachmentControl, GateAttachmentFiles } from '@/components/intent/
 import type { useGateAttachments } from '@/hooks/useGateAttachments';
 import userEvent from '@testing-library/user-event';
 import { projectsService } from '@/services/projects';
+import { I18nextProvider } from 'react-i18next';
+import { createUiI18n } from '@/lib/i18n';
+import en from '@/locales/en.json';
+import ja from '@/locales/ja.json';
 
 const setSelection = vi.fn();
 const initFromDraft = vi.fn();
@@ -830,5 +834,78 @@ describe('QuestionEditor free-text answer field', () => {
     expect(
       screen.getByRole('textbox', { name: 'Answer for: Approve the design?' }),
     ).toHaveAttribute('placeholder', 'Describe what needs to change...');
+  });
+});
+
+describe('QuestionEditor multiple-choice translations', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    access.readOnly = false;
+    collaboration.documentReadOnly = false;
+    collaboration.synced = true;
+    hookState.connection = 'synced';
+    hookState.selections = new Map();
+    hookState.freeTexts = new Map();
+  });
+
+  it.each(['en', 'ja'] as const)(
+    'keeps distinct multiple-choice and dash messages in %s',
+    (language) => {
+      const catalogs = { en, ja };
+      const catalog: Record<string, string | undefined> = catalogs[language].questionEditor;
+      for (const key of ['selectAllThatApply', 'text'] as const) {
+        expect(typeof catalog[key], key).toBe('string');
+        expect(catalog[key]?.trim().length ?? 0, key).toBeGreaterThan(0);
+      }
+      expect(catalog.selectAllThatApply).not.toBe(catalog.text);
+    },
+  );
+
+  it('translates the multiple-choice hint into Japanese and preserves the dash message', () => {
+    expect(en.questionEditor.selectAllThatApply).toBe('Select all that apply');
+    expect(en.questionEditor.text).toBe('—');
+    expect(ja.questionEditor.selectAllThatApply).not.toMatch(/^[\s\-‐‑‒–—―ー−.]*$/u);
+    expect(ja.questionEditor.selectAllThatApply).toBe('該当するものをすべて選択');
+    expect(ja.questionEditor.text).not.toMatch(/すべて選択|全て選択|select all/i);
+    expect(ja.questionEditor.text).toBe(en.questionEditor.text);
+  });
+
+  it.each([
+    ['ja', '該当するものをすべて選択', 'Select all that apply'],
+    ['en', 'Select all that apply', '該当するものをすべて選択'],
+  ] as const)('shows the multiple-choice hint in %s', (language, expected, other) => {
+    const localizedQuestion: Question = {
+      ...question,
+      questions: [
+        {
+          text: 'Choose storage options',
+          type: 'multi',
+          options: [{ label: 'Browser' }, { label: 'Server' }],
+        },
+        {
+          text: 'Choose one storage option',
+          type: 'single',
+          options: [{ label: 'Cloud' }, { label: 'Local' }],
+        },
+      ],
+    };
+    const { container } = render(
+      <I18nextProvider i18n={createUiI18n(language)}>
+        <QuestionEditor
+          question={localizedQuestion}
+          scope={{ kind: 'intent', id: 'i1', projectId: 'p1' }}
+          userName="Ada"
+          onAnswer={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const renderedQuestions = container.querySelectorAll<HTMLElement>(
+      '[data-slot="structured-question"]',
+    );
+    expect(renderedQuestions).toHaveLength(2);
+    expect(within(renderedQuestions[0]).queryByText(expected)).toBeInTheDocument();
+    expect(within(renderedQuestions[0]).queryByText(other)).not.toBeInTheDocument();
+    expect(within(renderedQuestions[0]).queryByText('—')).not.toBeInTheDocument();
+    expect(within(renderedQuestions[1]).queryByText(expected)).not.toBeInTheDocument();
   });
 });

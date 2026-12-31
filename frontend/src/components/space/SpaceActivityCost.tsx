@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '@/services/api';
 import type { Intent, ProjectMetrics } from '@/services/intents';
@@ -54,6 +56,7 @@ const positive = (value: number | undefined | null): number | null =>
 // Tokens and cost as /metrics returns them: the space total and the average
 // over the intents that recorded usage.
 function UsageStats({ data }: { data: ProjectMetrics }) {
+  const { t } = useTranslation();
   const metrics = data.project?.metrics ?? null;
   const cost = data.project?.cost ?? null;
   const withUsage = data.perIntent?.length ?? 0;
@@ -61,7 +64,11 @@ function UsageStats({ data }: { data: ProjectMetrics }) {
   const totalCost = positive(cost?.totalCost);
   const summaryMissing = metrics === null && cost === null;
   if (!summaryMissing && tokens === null && totalCost === null && !cost?.anyUnpriced) {
-    return <p className="text-xs text-muted-foreground">No usage recorded for this space yet.</p>;
+    return (
+      <p className="text-xs text-muted-foreground">
+        {t('spaceActivityCost.noUsageRecordedForThisSpaceYet')}
+      </p>
+    );
   }
   const average = (total: number | null) =>
     total !== null && withUsage > 0 ? total / withUsage : null;
@@ -72,36 +79,36 @@ function UsageStats({ data }: { data: ProjectMetrics }) {
         ? 'estimated'
         : 'ok';
   const costHint = !cost
-    ? 'No cost summary was returned for this space.'
+    ? t('spaceActivityCost.noCostSummaryWasReturnedForThis')
     : cost.anyUnpriced
-      ? 'Some runs used a model without a known price.'
+      ? t('spaceActivityCost.someRunsUsedAModelWithoutA')
       : cost.anyEstimated
-        ? 'Includes credit-based estimates.'
+        ? t('spaceActivityCost.includesCreditBasedEstimates')
         : undefined;
   const averageTokens = average(tokens);
   const averageCost = average(totalCost);
 
   return (
-    <MetricRow aria-label="Usage and cost">
+    <MetricRow aria-label={t('spaceActivityCost.usageAndCost')}>
       <Stat
-        label="Total tokens"
+        label={t('usageMetrics.totalTokens')}
         value={tokens === null ? null : formatTokens(tokens)}
         state={tokens === null ? 'missing' : 'ok'}
-        hint={`Input and output, across ${formatCount(withUsage)} ${withUsage === 1 ? 'intent' : 'intents'} with recorded usage.`}
+        hint={uiI18n.t('quantities.measured', { count: withUsage, number: formatCount(withUsage) })}
       />
       <Stat
-        label="Average tokens per intent"
+        label={t('spaceActivityCost.averageTokensPerIntent')}
         value={averageTokens === null ? null : formatTokens(averageTokens)}
         state={averageTokens === null ? 'missing' : 'ok'}
       />
       <Stat
-        label="Total cost"
+        label={t('spaceActivityCost.totalCost')}
         value={cost && totalCost !== null ? formatCost(totalCost, cost.currency) : null}
         state={costState}
         hint={costHint}
       />
       <Stat
-        label="Average cost per intent"
+        label={t('spaceActivityCost.averageCostPerIntent')}
         value={cost && averageCost !== null ? formatCost(averageCost, cost.currency) : null}
         state={costState}
       />
@@ -110,6 +117,7 @@ function UsageStats({ data }: { data: ProjectMetrics }) {
 }
 
 function UsagePanel({ projectId }: { projectId: string }) {
+  const { t } = useTranslation();
   const { data, error, isFetching, available, load, retry } = useSpaceMetrics(projectId);
   const loading = available && !data && isFetching;
   const elapsed = useElapsedSeconds(loading);
@@ -118,22 +126,26 @@ function UsagePanel({ projectId }: { projectId: string }) {
     return (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button type="button" variant="outline" size="sm" onClick={() => load()}>
-          Compute tokens and cost
+          {t('spaceActivityCost.computeTokensAndCost')}
         </Button>
         <span className="text-xs text-muted-foreground">
-          Reads the usage of every run; can take up to a minute.
+          {t('spaceActivityCost.readsTheUsageOfEveryRunCan')}
         </span>
       </div>
     );
   }
   if (loading) {
     return (
-      <p role="status" aria-label="Loading usage" className="text-xs text-muted-foreground">
-        <span className="tabular-nums">Reading usage for every run… {elapsed} s</span>
+      <p
+        role="status"
+        aria-label={t('spaceActivityCost.loadingUsage')}
+        className="text-xs text-muted-foreground"
+      >
+        <span className="tabular-nums">
+          {t('spaceActivityCost.readingUsageForEveryRun')} {elapsed} {t('stageDetail.s')}
+        </span>
         {elapsed >= SLOW_LOAD_AFTER_S ? (
-          <span className="block">
-            Metrics are read run by run, which can take up to a minute on large spaces.
-          </span>
+          <span className="block">{t('spaceActivityCost.metricsAreReadRunByRunWhich')}</span>
         ) : null}
       </p>
     );
@@ -142,11 +154,11 @@ function UsagePanel({ projectId }: { projectId: string }) {
     return (
       <ErrorState
         size="section"
-        title="Couldn't load usage and cost"
+        title={t('spaceActivityCost.couldnTLoadUsageAndCost')}
         description={
           error instanceof Error && error.message
             ? error.message
-            : 'The usage summary could not be retrieved.'
+            : t('spaceActivityCost.theUsageSummaryCouldNotBeRetrieved')
         }
         onRetry={retry}
         retrying={isFetching}
@@ -180,6 +192,7 @@ export interface SpaceActivityCostProps {
 }
 
 export function SpaceActivityCost({ projectId, intents, canSeeCost }: SpaceActivityCostProps) {
+  const { t } = useTranslation();
   const duration = useMemo(() => averageDuration(intents), [intents]);
   const capped = intents.length >= API_INTENT_CAP;
 
@@ -188,24 +201,31 @@ export function SpaceActivityCost({ projectId, intents, canSeeCost }: SpaceActiv
       <Card>
         <CardHeader className="pb-3">
           <h2 id="space-activity-heading" className="text-sm font-semibold leading-none">
-            {canSeeCost ? 'Activity & cost' : 'Activity'}
+            {canSeeCost ? t('spaceActivityCost.activityCost') : t('spaceActivityCost.activity')}
           </h2>
         </CardHeader>
         <CardContent className="space-y-4">
-          <MetricRow aria-label="Space activity">
+          <MetricRow aria-label={t('spaceActivityCost.spaceActivity')}>
             <Stat
-              label="Intents"
+              label={t('intent.plural')}
               value={<span data-testid="space-activity-count">{formatCount(intents.length)}</span>}
-              hint={capped ? `The first ${API_INTENT_CAP} returned by the space.` : undefined}
+              hint={
+                capped
+                  ? t('spaceActivityCost.theFirstAPIINTENTCAPReturnedBy', { API_INTENT_CAP })
+                  : undefined
+              }
             />
             <Stat
-              label="Average time per intent"
+              label={t('spaceActivityCost.averageTimePerIntent')}
               value={duration ? formatAge(0, duration.ms) : null}
               state={duration ? 'ok' : 'missing'}
               hint={
                 duration
-                  ? `From start to completion, over ${formatCount(duration.count)} completed ${duration.count === 1 ? 'intent' : 'intents'}.`
-                  : 'No intent has completed yet.'
+                  ? uiI18n.t('quantities.duration', {
+                      count: duration.count,
+                      number: formatCount(duration.count),
+                    })
+                  : t('spaceActivityCost.noIntentHasCompletedYet')
               }
             />
           </MetricRow>
