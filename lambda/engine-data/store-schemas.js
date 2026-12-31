@@ -9,6 +9,7 @@
 // are the strict schemas: they write META, so they accept only what the runtime
 // sends.
 import { z } from 'zod';
+import { prReviewResultSchema } from '../shared/pr-review.js';
 import {
   EXECUTION_STATUS,
   RECEIPT_KINDS,
@@ -194,7 +195,32 @@ const otherThanPinnedCli = ([{ conversation }], meta) =>
     ? null
     : 'scope_mismatch';
 
+const reviewIdentity = z.object({
+  executionId: id,
+  projectId: id,
+  repository: id,
+  number: id,
+  headSha: id,
+});
+
 export const STORE_OPS = Object.freeze({
+  getPrReview: op({ args: [reviewIdentity], executionId: inputExecution }),
+  preparePrReview: op({
+    args: [
+      reviewIdentity
+        .extend({ expectedRevision: z.number().int().positive(), mergeBaseSha: id })
+        .strict(),
+    ],
+    executionId: inputExecution,
+  }),
+  submitPrReview: op({
+    args: [
+      reviewIdentity
+        .extend({ expectedRevision: z.number().int().positive(), result: prReviewResultSchema })
+        .strict(),
+    ],
+    executionId: inputExecution,
+  }),
   appendEvent: op({
     args: [
       z.object({

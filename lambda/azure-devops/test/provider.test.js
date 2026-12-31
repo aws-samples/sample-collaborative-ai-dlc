@@ -385,3 +385,34 @@ describe('Azure Repos', () => {
     ]);
   });
 });
+
+it('includes Azure PR review description, current revisions and discussion', async () => {
+  const ctx = sequence(
+    response({
+      ...pr,
+      title: 'Title',
+      description: 'Body',
+      lastMergeSourceCommit: { commitId: 'head' },
+      lastMergeTargetCommit: { commitId: 'base' },
+    }),
+    response({
+      value: [
+        {
+          id: 1,
+          comments: [
+            { id: 1, content: 'Comment', commentType: 'text', author: { displayName: 'Member' } },
+          ],
+        },
+      ],
+    }),
+  );
+  const input = await provider.getPullRequestReviewInput(ctx, repo, 7);
+  expect(input).toMatchObject({
+    title: 'Title',
+    body: 'Body',
+    headSha: 'head',
+    targetSha: 'base',
+    sameRepository: true,
+  });
+  expect(input.comments).toHaveLength(1);
+});

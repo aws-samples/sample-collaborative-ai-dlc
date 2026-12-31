@@ -25,6 +25,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { PR_REVIEW_SCOPE_FIELDS } from '../shared/pr-review.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { attachmentPromptManifest } from './attachments.js';
@@ -695,6 +696,14 @@ export const buildMcpConfig = ({ mcpEntry, scope, env = {}, customServers = {} }
             V2_RESOLVED_MODEL: scope.model ?? '',
             V2_MCP_ROLE: scope.role ?? '',
             V2_MCP_MODE: scope.mode ?? 'stage',
+            ...(scope.mode === 'pr-review'
+              ? Object.fromEntries(
+                  PR_REVIEW_SCOPE_FIELDS.map((field) => [
+                    `V2_${field}`,
+                    String(scope[field] ?? ''),
+                  ]),
+                )
+              : {}),
             // The resolved release policy, so the MCP server registers the checkpoint
             // tools the policy requires and withholds the ones it turns off. Written
             // ONLY when the plan resolved a policy, so an unpinned or 2.3.3-era run

@@ -94,5 +94,13 @@ export const assertRenewalAuthority = async ({
   if ((await isGrantRetired(origin)) !== false) throw renewalEnded();
 };
 
-export const authorizeGitGateway = async (request, verifyGrant = verifyBrokerGatewayGrant) =>
-  assertEngineGrantFor(await verifyGrant(request.gatewayGrant), request);
+export const authorizeGitGateway = async (request, verifyGrant = verifyBrokerGatewayGrant) => {
+  const grant = await verifyGrant(request.gatewayGrant);
+  if (
+    grant?.mode === 'pr-review' &&
+    grant.projectId === request.projectId &&
+    grant.executionId === request.executionId
+  )
+    return grant;
+  return assertEngineGrantFor(grant, request);
+};

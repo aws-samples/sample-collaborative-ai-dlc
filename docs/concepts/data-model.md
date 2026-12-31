@@ -358,9 +358,9 @@ graph LR
 
 ### Pull request review policy and records
 
-The review foundation stores configuration and review records. It does not yet
-start a reviewer, publish comments, add an orchestrator step, or expose a settings
-card. Those behaviors are separate steps of [RFC #1316](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/1316).
+The review API starts an independent reviewer and stores its result alongside
+the pinned policy. Provider publication, automatic triggers and UI controls
+are separate steps of [RFC #1316](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/1316).
 
 A v2 space stores `prReview` as JSON in its `pr_review` Neptune property:
 
@@ -420,20 +420,31 @@ A `PullRequestReview` record contains:
 - Identity: `reviewId`, `projectId`, `repository`, `number`, and `headSha`.
 - Optional links: `intentId`, `executionId`, `unitSlug`, and `sectionIndex`.
 - Input: `trigger` (`on-request` or `automatic`), `requestedBy`, `prompt`,
-  `baseSha`, and `mergeBaseSha`.
+  `baseSha`, `mergeBaseSha`, and `pullRequest` (the saved provider metadata and comments).
 - Progress: `state`, `revision`, `attempt`, `createdAt`, `updatedAt`, `startedAt`,
-  `completedAt`, and `supersededAt`.
+  `completedAt`, `supersededAt`, and `deadlineAt`.
 - Outcome: `result` (initially null), `failureReason`, and an append-only
   `failures` list of `{ attempt, reason, failedAt }` entries.
 - Publication: `publicationReceipts`, initially an empty map, reserved for
   receipts keyed by summary/finding identity with provider comment IDs, URLs,
   status and error details. Publishing will own receipt writes in #1320.
 
-The review runtime in #1318 will validate `result`: a summary, a verdict about
-whether the change solves the problem, findings with severity, file, lines,
-problem, suggested fix and evidence, and the checks run with their outcomes and
-evidence. The store accepts the resulting object; it does not define review
-checks or invoke a model.
+The review runtime validates `result`: a summary, a verdict (`satisfied`,
+`not-satisfied`, or `inconclusive`), findings with severity (`P0`–`P3`), file,
+`startLine`, `endLine`, problem, `suggestedFix` and evidence, and `checks` with
+command, outcome (`passed`, `failed`, or `not-run`) and evidence. Empty findings
+and checks are valid. Results and provider input are each limited to 128 KiB.
+`runtime` records the actual CLI, model and reported usage separately from the
+original intent's stage metrics.
+
+During an active attempt, `preparePrReview` records the merge base and
+`submitPrReview` validates and saves a temporary `submission`. Both writes check
+the running state, revision and deadline atomically. They leave the revision
+unchanged so only that attempt can submit. An identical repeated submission is
+accepted; a different one is refused. Completion moves the validated submission
+to `result` and removes the temporary field. A failed attempt's retry clears its
+submission and receives a new revision and deadline. The store defines no checks
+and invokes no model.
 
 `updatePrReview` requires the expected prior state and revision in the same
 conditional write as the update. Revisions only increase. Allowed transitions:

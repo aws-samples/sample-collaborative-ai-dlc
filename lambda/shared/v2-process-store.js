@@ -10,6 +10,7 @@ import { inventoryReferenceWrites, scopeActivityWrites } from './agent-auth-inve
 // happen here — this is process state only.
 
 import { randomUUID } from 'node:crypto';
+import { prReviewResultSchema, PR_REVIEW_TIMEOUT_MS } from './pr-review.js';
 import {
   BatchWriteCommand,
   DeleteCommand,
@@ -4076,6 +4077,47 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       ExpressionAttributeValues: { ':pk': prReviewPk(identity), ':prefix': 'HEAD#' },
     });
 
+  // Preparation and submission keep the RUNNING revision unchanged. It is the
+  // attempt's ownership token; only a lifecycle transition replaces it.
+  const writePrReviewWork = async (identity, expectedRevision, field, value) => {
+    const ts = now();
+    try {
+      const { Attributes } = await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: prReviewKey(identity),
+          UpdateExpression: 'SET #field = :value, updatedAt = :now',
+          ConditionExpression:
+            '#state = :running AND revision = :revision AND deadlineAt > :now AND (attribute_not_exists(#field) OR #field = :empty OR #field = :value)',
+          ExpressionAttributeNames: { '#state': 'state', '#field': field },
+          ExpressionAttributeValues: {
+            ':value': value,
+            ':now': ts,
+            ':running': 'RUNNING',
+            ':revision': expectedRevision,
+            ':empty': null,
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return Attributes;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
+  };
+  const preparePrReview = async ({ expectedRevision, mergeBaseSha, ...identity }) => {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(mergeBaseSha ?? ''))
+      throw new Error('Invalid PR review merge base');
+    return writePrReviewWork(identity, expectedRevision, 'mergeBaseSha', mergeBaseSha);
+  };
+  const submitPrReview = async ({ expectedRevision, result, ...identity }) => {
+    const parsed = prReviewResultSchema.parse(result);
+    const row = await writePrReviewWork(identity, expectedRevision, 'submission', parsed);
+    if (!row) throw new Error('PR review submission was already recorded or its attempt ended');
+    return { accepted: true };
+  };
+
   // Both state and revision must still match when the write commits. Revision
   // never resets, so a result from attempt 1 cannot complete attempt 2 even
   // when both observed RUNNING. Only failures may retry; results are immutable.
@@ -4089,6 +4131,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     state,
     result,
     failureReason,
+    deadlineAt,
+    runtime,
   }) => {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
       throw new Error('PR review expected revision is required');
@@ -4105,14 +4149,35 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       throw new Error('PR review failureReason is required');
     if (failureReason !== undefined && state !== 'FAILED')
       throw new Error('PR review failureReason can only be recorded on failure');
+    if (
+      deadlineAt !== undefined &&
+      (state !== 'RUNNING' || !Number.isFinite(Date.parse(deadlineAt)))
+    )
+      throw new Error('PR review deadline is only set when starting');
+    if (
+      runtime !== undefined &&
+      (!completing || Buffer.byteLength(JSON.stringify(runtime)) > 32000)
+    )
+      throw new Error('Invalid PR review runtime metadata');
     const ts = now();
     const fields = { state, revision: expectedRevision + 1, updatedAt: ts };
     if (completing) Object.assign(fields, { result, completedAt: ts });
-    if (state === 'RUNNING') fields.startedAt = ts;
+    if (runtime !== undefined) fields.runtime = runtime;
+    if (state === 'RUNNING') {
+      fields.startedAt = ts;
+      fields.deadlineAt =
+        deadlineAt ?? new Date(Date.parse(ts) + PR_REVIEW_TIMEOUT_MS).toISOString();
+    }
     if (state === 'SUPERSEDED') fields.supersededAt = ts;
     if (state === 'FAILED') Object.assign(fields, { failureReason, completedAt: ts });
     if (state === 'REQUESTED')
-      Object.assign(fields, { startedAt: null, completedAt: null, failureReason: null });
+      Object.assign(fields, {
+        startedAt: null,
+        completedAt: null,
+        failureReason: null,
+        submission: null,
+        deadlineAt: null,
+      });
     const names = {};
     const values = { ':from': fromState, ':expectedRevision': expectedRevision };
     const sets = Object.entries(fields).map(([key, value]) => {
@@ -4140,7 +4205,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         new UpdateCommand({
           TableName: table(),
           Key: prReviewKey({ projectId, repository, number, headSha }),
-          UpdateExpression: `SET ${sets.join(', ')}`,
+          UpdateExpression: `SET ${sets.join(', ')}${completing ? ' REMOVE submission' : ''}`,
           ConditionExpression:
             'attribute_exists(pk) AND #state = :from AND #revision = :expectedRevision',
           ExpressionAttributeNames: names,
@@ -5064,6 +5129,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     getPrReview,
     listPrReviews,
     updatePrReview,
+    preparePrReview,
+    submitPrReview,
     createExecution,
     getExecution,
     getDelivery,

@@ -1527,6 +1527,12 @@ resource "aws_api_gateway_resource" "intent_start" {
   path_part   = "start"
 }
 
+resource "aws_api_gateway_resource" "intent_reviews" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.intent.id
+  path_part   = "reviews"
+}
+
 # Steering (docs/v2-steering.md): cancel a parked/stranded/failed run; rewind
 # the run to an earlier stage with corrective guidance.
 resource "aws_api_gateway_resource" "intent_cancel" {
@@ -1754,6 +1760,8 @@ resource "aws_api_gateway_resource" "intent_quorum_edit_decision" {
 
 locals {
   intent_routes = {
+    reviews_get            = { resource = aws_api_gateway_resource.intent_reviews.id, method = "GET" }
+    reviews_post           = { resource = aws_api_gateway_resource.intent_reviews.id, method = "POST" }
     collection_get         = { resource = aws_api_gateway_resource.intents.id, method = "GET" }
     collection_post        = { resource = aws_api_gateway_resource.intents.id, method = "POST" }
     metrics_get            = { resource = aws_api_gateway_resource.intents_metrics.id, method = "GET" }
@@ -1887,6 +1895,12 @@ module "cors_intent_outputs" {
   source      = "./cors"
   rest_api_id = aws_api_gateway_rest_api.main.id
   resource_id = aws_api_gateway_resource.intent_outputs.id
+}
+
+module "cors_intent_reviews" {
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = aws_api_gateway_resource.intent_reviews.id
 }
 
 module "cors_intent_start" {

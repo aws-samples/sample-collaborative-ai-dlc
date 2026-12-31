@@ -16,6 +16,7 @@
 import { createHash, createPublicKey, randomUUID, verify as cryptoVerify } from 'node:crypto';
 import { canonicalJson } from './workflow-checkpoint.js';
 import { GRANT_SCOPES, commandDefinition } from './agent-command-registry.js';
+import { PR_REVIEW_SCOPE_FIELDS } from './pr-review.js';
 
 export const GATEWAY_GRANT_ISSUER = 'aidlc-control-plane';
 export const GATEWAY_GRANT_AUDIENCE = 'aidlc-gateway';
@@ -24,9 +25,15 @@ export const GATEWAY_GRANT_AUDIENCE = 'aidlc-gateway';
 export const GATEWAY_GRANT_MAX_TTL_SECONDS = 8 * 60 * 60;
 // `execution` authorizes engine data access for one execution and no stage; it
 // is never accepted by the built-in MCP (interceptor or tools Lambda).
-export const GATEWAY_GRANT_MODES = Object.freeze(['stage', 'discussion', 'conflict', 'execution']);
+export const GATEWAY_GRANT_MODES = Object.freeze([
+  'stage',
+  'discussion',
+  'conflict',
+  'execution',
+  'pr-review',
+]);
 // The grant modes that may open a built-in MCP tool session.
-export const MCP_GRANT_MODES = Object.freeze(['stage', 'discussion', 'conflict']);
+export const MCP_GRANT_MODES = Object.freeze(['stage', 'discussion', 'conflict', 'pr-review']);
 // Discussion assists have no execution/stage row to re-check per call, so their
 // grant must expire on its own, quickly. Ten minutes bounds setup, queueing,
 // a five-minute CLI response and the final message write.
@@ -87,6 +94,15 @@ export const normalizeGatewayScope = (input = {}) => {
     orchestratorRunId: optionalString(input.orchestratorRunId),
   };
   if (mode !== 'discussion' && !scope.executionId) throw invalid();
+  if (mode === 'pr-review') {
+    for (const field of PR_REVIEW_SCOPE_FIELDS) {
+      if (field === 'reviewRevision') {
+        if (!Number.isSafeInteger(input[field]) || input[field] < 1) throw invalid();
+        scope[field] = input[field];
+      } else scope[field] = requiredString(input[field]);
+    }
+    if (scope.unitSlug || scope.sectionIndex !== null || scope.policyDigest) throw invalid();
+  } else if (PR_REVIEW_SCOPE_FIELDS.some((field) => input[field] != null)) throw invalid();
   if (mode !== 'stage' && (scope.stageId || scope.stageCallbackId || scope.orchestratorRunId)) {
     throw invalid();
   }
@@ -144,6 +160,14 @@ export const gatewayScopeForCommand = (
   { projectId, intentId, executionId, policy = null, engineData = false },
 ) => {
   switch (commandDefinition(payload?.command)?.grantScope) {
+    case GRANT_SCOPES.PR_REVIEW:
+      return {
+        mode: 'pr-review',
+        projectId,
+        intentId,
+        executionId,
+        ...Object.fromEntries(PR_REVIEW_SCOPE_FIELDS.map((field) => [field, payload[field]])),
+      };
     case GRANT_SCOPES.STAGE:
       return {
         mode: 'stage',
@@ -299,6 +323,7 @@ export const verifyGatewayGrant = async (
 
   const payload = parsePart(encodedPayload);
   const allowed = new Set([
+    ...PR_REVIEW_SCOPE_FIELDS,
     'iss',
     'aud',
     'sub',

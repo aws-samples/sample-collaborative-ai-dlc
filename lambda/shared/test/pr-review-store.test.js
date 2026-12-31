@@ -44,6 +44,30 @@ const transition = (row, state, extra = {}) =>
   });
 
 describe('PR review records', () => {
+  it('accepts one validated submission from the active attempt and fences preparation and late submissions', async () => {
+    const running = await transition(await store.createPrReview(input), 'RUNNING');
+    const args = { ...identity, expectedRevision: running.revision };
+    expect(await store.preparePrReview({ ...args, mergeBaseSha: 'a'.repeat(40) })).toMatchObject({
+      mergeBaseSha: 'a'.repeat(40),
+    });
+    await expect(
+      store.submitPrReview({ ...args, result: { ...result, verdict: 'approve' } }),
+    ).rejects.toThrow();
+    await expect(store.submitPrReview({ ...args, result })).resolves.toEqual({ accepted: true });
+    await expect(store.submitPrReview({ ...args, result })).resolves.toEqual({ accepted: true });
+    await expect(
+      store.submitPrReview({ ...args, result: { ...result, summary: 'Another result' } }),
+    ).rejects.toThrow();
+    const failed = await transition(running, 'FAILED', { failureReason: 'Stopped' });
+    const retry = await transition(failed, 'REQUESTED');
+    const next = await transition(retry, 'RUNNING');
+    await expect(store.submitPrReview({ ...args, result })).rejects.toThrow();
+    expect(await store.preparePrReview({ ...args, mergeBaseSha: 'b'.repeat(40) })).toBeNull();
+    expect(next.submission).toBeNull();
+    await expect(
+      store.submitPrReview({ ...identity, expectedRevision: next.revision, result }),
+    ).resolves.toEqual({ accepted: true });
+  });
   it('creates one record per space, repository, PR and head even with concurrent requests', async () => {
     const [first, second] = await Promise.all([
       store.createPrReview(input),

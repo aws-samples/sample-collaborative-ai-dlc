@@ -1189,3 +1189,23 @@ Record provider, inventory size, memory, date, cold/warm duration, peak memory,
 first-page time and total request count. Include slow and throttled responses;
 verify pages return before the API Gateway deadline and retries preserve
 completeness. Mock timing does not replace live measurements.
+
+## PR review runtime
+
+The PR review suites cover saved final/unit ownership, denied viewer access,
+same-head duplicates and retries, independent completion, moved heads, missing
+results, deadlines, and review-only credentials. `lambda/agentcore/test/pr-review.test.js`
+uses a real local Git repository for fetch, detached checkout and merge-base
+checks. Its CLI and credential transport are test substitutes. The persona
+suite checks the review role and pinned model for Claude, Kiro, OpenCode and
+Codex; shared, engine-data and MCP tools suites check structured submission and
+attempt ownership.
+
+For a deployed integration check, create an intent with review enabled, deliver
+a final PR, and call the reviews API described in [Execution](../concepts/execution.md#pull-request-review-on-request).
+Confirm its result names the requested head and that the original intent stays
+succeeded. Repeat for a unit waiting on its PR, submit the same request twice,
+and move the provider head during a review. Verify a timeout or a CLI that never
+submits produces a failed review and stops its session. These checks make real
+model calls and require a deployed image with `pr-review-start`; they are not
+part of the local unit suite.

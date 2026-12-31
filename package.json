@@ -85,6 +85,9 @@
     "test:release": "node scripts/run-tooling-tests.mjs scripts/test/*.test.mjs",
     "prepare": "husky"
   },
+  "dependencies": {
+    "zod": "^4.6.6"
+  },
   "devDependencies": {
     "@aws-sdk/client-apigatewaymanagementapi": "^3.1133.0",
     "@aws-sdk/client-dynamodb": "^3.1133.0",

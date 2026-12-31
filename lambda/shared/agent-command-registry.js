@@ -22,6 +22,7 @@ export const GRANT_SCOPES = Object.freeze({
   DISCUSSION: 'discussion',
   EXECUTION: 'execution',
   NONE: 'none',
+  PR_REVIEW: 'pr-review',
 });
 const GRANT_SCOPE_VALUES = new Set(Object.values(GRANT_SCOPES));
 
@@ -33,6 +34,7 @@ const command = (handler, grantScope, agentAuth = false) => {
 };
 
 export const COMMANDS = Object.freeze({
+  'pr-review-start': command('prReviewStart', GRANT_SCOPES.PR_REVIEW, AGENT_AUTH_MODES.EXECUTION),
   'init-ws': command('initWs', GRANT_SCOPES.EXECUTION),
   'init-ws-start': command('initWsStart', GRANT_SCOPES.EXECUTION),
   'native-prepare-start': command('nativePrepareStart', GRANT_SCOPES.EXECUTION),

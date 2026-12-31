@@ -1,3 +1,4 @@
+import { runPrReview } from './pr-review.js';
 // V2 orchestrator — the durable function that drives one intent end to end.
 //
 // Triggered (async Invoke) by lambda/intents on Start. It walks the intent's
@@ -324,6 +325,7 @@ const livePayloadFor = (type, summary) => {
 // The orchestrator's collaborators, injectable for tests. Provider operations
 // cross the source-control service boundary; credentials never enter this process.
 const defaultDeps = () => ({
+  sourceControlOperation: defaultSourceControlOperation,
   store: defaultStore,
   publishDelivery: (args) =>
     publishFinalDelivery({
@@ -590,6 +592,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
   if (event.action === 'quorum-edit') {
     return runQuorumEdit(event, ctx, deps);
   }
+  if (event.action === 'pr-review') return runPrReview(event, ctx, deps);
   // A run the intents API ended (cancel, durable-expiry repair) is cleaned up
   // here, after the API has answered: provider calls per repository could
   // outlast the request.

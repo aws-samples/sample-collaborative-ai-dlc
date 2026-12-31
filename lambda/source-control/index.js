@@ -72,6 +72,7 @@ const SOURCE_CONTROL_OPERATIONS = Object.freeze({
   'create-pr': 'write',
   'delivery-inspect': 'read',
   'pr-status': 'read',
+  'pr-review-input': 'read',
   'set-pr-draft': 'write',
   'reopen-pr': 'write',
   'is-ancestor': 'read',
@@ -385,7 +386,11 @@ const callProvider = async (provider, operation, ctx, repo, args = {}) => {
       }
       return provider.createPullRequest(ctx, repo, args);
     case 'pr-status':
-      return provider.getPullRequestStatus(ctx, repo, args.number);
+      return provider.getPullRequestStatus(ctx, repo, args.number, {
+        fullCommitHashes: args.fullCommitHashes === true,
+      });
+    case 'pr-review-input':
+      return provider.getPullRequestReviewInput(ctx, repo, args.number);
     case 'set-pr-draft':
       return provider.setPullRequestDraft(ctx, repo, args.number, Boolean(args.draft));
     case 'reopen-pr':

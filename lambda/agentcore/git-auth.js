@@ -116,7 +116,16 @@ const settleShallowBoundary = async ({ checkout, gitDir, fsOps }) => {
 // broker then judges the request by the rule of that purpose. Without it the
 // request is for a repository of the execution, as it always was.
 const request = async (
-  { executionId, projectId, provider, repository, requiredAccess, stageCallbackId, purpose },
+  {
+    executionId,
+    projectId,
+    provider,
+    repository,
+    requiredAccess,
+    stageCallbackId,
+    purpose,
+    prReview,
+  },
   broker = invokeCredentialBroker,
 ) => {
   if (!executionId || !projectId || !provider || !repository) {
@@ -136,6 +145,7 @@ const request = async (
     repository,
     requiredAccess,
     ...(purpose ? { purpose } : {}),
+    ...(prReview ? { prReview } : {}),
     ...authority,
   });
 };

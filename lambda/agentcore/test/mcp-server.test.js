@@ -1,3 +1,4 @@
+import { z as realZod } from 'zod';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   buildToolHandlers,
@@ -375,20 +376,8 @@ describe('registerTools', () => {
       expect(() => handlersForRole({}, role)).toThrow('Invalid MCP role');
     },
   );
-  // A fake MCP server + a minimal zod stand-in (registerTools only needs the
-  // schema-shape values to exist; it never invokes zod here).
-  const fakeZod = {
-    string: () => ({ optional: () => ({}) }),
-    number: () => ({
-      optional: () => ({}),
-      int: () => ({ min: () => ({ max: () => ({ optional: () => ({}) }) }) }),
-    }),
-    enum: () => ({ optional: () => ({}) }),
-    object: () => ({ optional: () => ({}) }),
-    array: () => ({ optional: () => ({}) }),
-    record: () => ({ optional: () => ({}) }),
-    boolean: () => ({ optional: () => ({}) }),
-  };
+  // Use the real schema builder with a fake MCP server.
+  const fakeZod = realZod;
 
   it('registers exactly the read tools for a reader', () => {
     const registered = [];

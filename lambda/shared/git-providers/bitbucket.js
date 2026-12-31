@@ -659,7 +659,7 @@ const mapInlineComment = (c) => ({
   version: c.updated_on || c.created_on,
 });
 
-const listPaginated = async (ctx, url) => {
+const listPaginated = async (ctx, url, { strict = false } = {}) => {
   const rows = [];
   let nextUrl = url;
 
@@ -671,20 +671,25 @@ const listPaginated = async (ctx, url) => {
       throw new ProviderError(res.status, data?.error?.message || 'Failed to list comments');
     }
     const data = await res.json();
-    if (!Array.isArray(data.values)) break;
+    if (!Array.isArray(data.values)) {
+      if (strict) throw new ProviderError(502, 'Invalid comment page');
+      return rows;
+    }
     rows.push(...data.values);
     nextUrl = data.next || null;
   }
+  if (strict && nextUrl) throw new ProviderError(502, 'PR comments exceed the inspection limit');
   return rows;
 };
 
-const listPRComments = async (ctx, repoId, prId) => {
+const listPRComments = async (ctx, repoId, prId, { strict = false } = {}) => {
   const { workspace, repoSlug } = splitWorkspaceRepo(repoId);
   // One pass returns every comment (inline ones included); partition by
   // `c.inline` rather than issuing a second q=inline!=null request.
   const all = await listPaginated(
     ctx,
     `${API_BASE}/repositories/${workspace}/${repoSlug}/pullrequests/${prId}/comments?pagelen=100`,
+    { strict },
   );
 
   const general = all.filter((c) => !c.inline).map(mapComment);
@@ -1115,7 +1120,29 @@ const getPullRequestState = async (ctx, repoId, prId) => {
   return status?.state ?? null;
 };
 
-const getPullRequestStatus = async (ctx, repoId, prId) => {
+// PR responses can contain abbreviated commit hashes. Resolve those immutable
+// commits before using them as review identities or comparing completed reviews.
+const fullCommitHash = async (ctx, repoId, hash) => {
+  if (/^[a-f0-9]{40}$/.test(hash ?? '')) return hash;
+  if (!/^[a-f0-9]{7,39}$/.test(hash ?? '')) return null;
+  const { workspace, repoSlug } = splitWorkspaceRepo(repoId);
+  const res = await bbFetch(
+    ctx,
+    `${API_BASE}/repositories/${workspace}/${repoSlug}/commit/${hash}`,
+  );
+  if (!res.ok) throw new ProviderError(res.status, 'Review commit lookup failed');
+  const data = await res.json();
+  if (!/^[a-f0-9]{40}$/.test(data.hash ?? '') || !data.hash.startsWith(hash))
+    throw new ProviderError(502, 'Invalid review commit response');
+  return data.hash;
+};
+
+const getPullRequestStatus = async (
+  ctx,
+  repoId,
+  prId,
+  { review = false, fullCommitHashes = false } = {},
+) => {
   const { workspace, repoSlug } = splitWorkspaceRepo(repoId);
   const res = await bbFetch(
     ctx,
@@ -1127,13 +1154,27 @@ const getPullRequestStatus = async (ctx, repoId, prId) => {
   const state = pr.state === 'OPEN' ? 'open' : pr.state === 'MERGED' ? 'merged' : 'closed';
 
   return {
+    ...(review
+      ? {
+          body: pr.description ?? '',
+          sameRepository: Boolean(
+            pr.source?.repository?.uuid &&
+            pr.source.repository.uuid === pr.destination?.repository?.uuid,
+          ),
+        }
+      : {}),
     providerId: pr.id,
     number: pr.id,
     url: pr.links?.html?.href,
     sourceBranch: pr.source?.branch?.name ?? null,
     targetBranch: pr.destination?.branch?.name ?? null,
-    headSha: pr.source?.commit?.hash ?? null,
-    targetSha: pr.destination?.commit?.hash ?? null,
+    headSha:
+      review || fullCommitHashes
+        ? await fullCommitHash(ctx, repoId, pr.source?.commit?.hash)
+        : (pr.source?.commit?.hash ?? null),
+    targetSha: review
+      ? await fullCommitHash(ctx, repoId, pr.destination?.commit?.hash)
+      : (pr.destination?.commit?.hash ?? null),
     state,
     draft: Boolean(pr.draft),
     mergeable: null, // Bitbucket doesn't expose this directly
@@ -1144,6 +1185,15 @@ const getPullRequestStatus = async (ctx, repoId, prId) => {
     updatedAt: pr.updated_on ?? null,
     title: pr.title ?? '',
   };
+};
+const getPullRequestReviewInput = async (ctx, repoId, number) => {
+  const pr = await getPullRequestStatus(ctx, repoId, number, { review: true });
+  return pr
+    ? {
+        ...pr,
+        comments: await listPRComments(ctx, repoId, number, { strict: true }),
+      }
+    : null;
 };
 
 const setPullRequestDraft = async (ctx, repoId, prId, draft) => {
@@ -1294,6 +1344,7 @@ export {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,
@@ -1333,6 +1384,7 @@ export default {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,

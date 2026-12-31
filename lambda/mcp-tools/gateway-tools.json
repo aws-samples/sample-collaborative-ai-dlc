@@ -385,6 +385,78 @@
     }
   },
   {
+    "name": "submit_pr_review",
+    "description": "Submit the pull request review once: summary, whether it solves its problem (satisfied, not-satisfied or inconclusive), findings with severity P0-P3, repository-relative file and line range, problem, suggestedFix and evidence, and checks actually run (or not-run with a reason). This records a review only; it never approves, merges or posts to the provider.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "severity": {
+                "type": "string"
+              },
+              "file": {
+                "type": "string"
+              },
+              "startLine": {
+                "type": "integer"
+              },
+              "endLine": {
+                "type": "integer"
+              },
+              "problem": {
+                "type": "string"
+              },
+              "suggestedFix": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "severity",
+              "file",
+              "startLine",
+              "endLine",
+              "problem",
+              "suggestedFix",
+              "evidence"
+            ]
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            },
+            "required": ["command", "outcome", "evidence"]
+          }
+        }
+      },
+      "required": ["summary", "verdict", "findings", "checks"]
+    }
+  },
+  {
     "name": "record_project_type",
     "description": "Workspace Detection only: persist the deterministic workspace classification for later stages and native exports.",
     "inputSchema": {

@@ -48,7 +48,7 @@ export const OFF_MOUNT_CACHE_ENV = {
 // The MCP role a dispatched persona session runs under. Only 'reviewer' is
 // read-only (submit_review, no artifact writes); every other persona role
 // (support, link, integrator) is an author session with the lead's write surface.
-const mcpRoleFor = (role) => (role === 'reviewer' ? 'reviewer' : 'author');
+const mcpRoleFor = (role) => (['reviewer', 'pr-reviewer'].includes(role) ? role : 'author');
 
 const roleLabel = (role) => role.charAt(0).toUpperCase() + role.slice(1);
 
@@ -130,7 +130,7 @@ export const composePersonaPrompt = ({
       ? [
           '',
           invokeDialectAnnex({
-            readOnly: mcpRole === 'reviewer',
+            readOnly: mcpRole !== 'author',
             policy,
             checkpointOwner: facts.checkpointOwner,
             canAsk: facts.canAsk,
@@ -203,6 +203,7 @@ export const dispatchPersona = async ({
   conversationLanguage = null,
   // Already materialized, workspace-relative references shared with the lead.
   attachments = [],
+  reviewScope = null,
 }) => {
   const mcpRole = mcpRoleFor(role);
   const {
@@ -224,6 +225,7 @@ export const dispatchPersona = async ({
     const driver = getDriver(cli);
     const model = resolveStageModel({ cliModels, tierModels, agentBlock, cli, env });
     const scope = {
+      ...(mcpRole === 'pr-reviewer' ? { ...reviewScope, mode: 'pr-review' } : {}),
       executionId,
       intentId,
       projectId,

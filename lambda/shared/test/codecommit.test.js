@@ -947,3 +947,26 @@ describe('codecommit provider: tree', () => {
     await expect(cc.getTree({ client }, ARN, 'nope')).rejects.toBeInstanceOf(ProviderError);
   });
 });
+
+it('includes CodeCommit review description, revisions and comments', async () => {
+  const pullRequest = { ...pr(), description: 'Body' };
+  pullRequest.pullRequestTargets[0].sourceCommit = 'head';
+  pullRequest.pullRequestTargets[0].destinationCommit = 'base';
+  const client = makeClient({
+    GetPullRequest: { pullRequest },
+    GetCommentsForPullRequest: {
+      commentsForPullRequestData: [
+        { comments: [{ commentId: 'c', content: 'Comment', authorArn: SESSION_ARN }] },
+      ],
+    },
+  });
+  const input = await cc.getPullRequestReviewInput(withSession(client), ARN, 7);
+  expect(input).toMatchObject({
+    title: 'A change',
+    body: 'Body',
+    headSha: 'head',
+    targetSha: 'base',
+    sameRepository: true,
+  });
+  expect(input.comments).toHaveLength(1);
+});

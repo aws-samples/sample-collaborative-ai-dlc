@@ -24709,3 +24709,144 @@ describe('files supplied with a human answer', () => {
     expect((await reserve(sub, projectId, id, 'h1')).statusCode).toBe(409);
   });
 });
+
+describe('PR review route', () => {
+  it.each([
+    ['orchestrator-test:live', 'orchestrator-test'],
+    ['orchestrator-test:function', 'orchestrator-test'],
+    ['orchestrator-test', 'orchestrator-test'],
+    [
+      'arn:aws:lambda:eu-central-1:123456789012:function:orchestrator-test:7',
+      'arn:aws:lambda:eu-central-1:123456789012:function:orchestrator-test',
+    ],
+    [
+      'arn:aws:lambda:eu-central-1:123456789012:function:orchestrator-test',
+      'arn:aws:lambda:eu-central-1:123456789012:function:orchestrator-test',
+    ],
+    ['123456789012:function:orchestrator-test:live', '123456789012:function:orchestrator-test'],
+  ])(
+    'starts a review using %s and finds its running attempt',
+    async (configuredName, functionName) => {
+      const owner = randomUUID();
+      const projectId = await seedV2Project(owner);
+      const intent = JSON.parse((await createIntent(owner, projectId)).body);
+      const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      Object.assign(meta, {
+        status: 'SUCCEEDED',
+        orchestratorRunId: 'completed-run',
+        deliveryPolicyVersion: 1,
+        prReview: { mode: 'on-request', publish: 'hold', prompt: 'Review the pull request.' },
+      });
+      procStore.set(keyOf(`EXEC#${intent.id}`, 'DELIVERY#completed-run'), {
+        pk: `EXEC#${intent.id}`,
+        sk: 'DELIVERY#completed-run',
+        orchestratorRunId: 'completed-run',
+        repositories: [
+          {
+            repoId: 'owner/repo',
+            provider: 'github',
+            branch: 'intent/test',
+            status: 'succeeded',
+            pr: { prNumber: 3 },
+          },
+        ],
+      });
+      sourceControlOperationHandler = (request) => {
+        expect(request.operation).toBe('pr-review-input');
+        return {
+          number: 3,
+          headSha: 'a'.repeat(40),
+          targetSha: 'b'.repeat(40),
+          sameRepository: true,
+          sourceBranch: 'intent/test',
+          targetBranch: 'main',
+          title: 'A change',
+          body: '',
+          comments: [],
+        };
+      };
+      let runningExecution = null;
+      lambdaMock.on(ListDurableExecutionsByFunctionCommand).callsFake((input) => {
+        // AWS rejects this combination even though the SDK accepts its shape.
+        if (input.DurableExecutionName && input.Qualifier) {
+          throw Object.assign(
+            new Error(
+              'Cannot filter by DurableExecutionName when both FunctionName and Qualifier are provided',
+            ),
+            {
+              name: 'InvalidParameterValueException',
+            },
+          );
+        }
+        expect(input.FunctionName).toBe(functionName);
+        if (runningExecution) expect(input.DurableExecutionName).toBe(runningExecution);
+        return { DurableExecutions: runningExecution ? [{ Status: 'RUNNING' }] : [] };
+      });
+      const request = () =>
+        handler({
+          httpMethod: 'POST',
+          path: `/projects/${projectId}/intents/${intent.id}/reviews`,
+          pathParameters: { projectId, intentId: intent.id },
+          body: JSON.stringify({ target: { kind: 'final', repository: 'owner/repo' } }),
+          ...claims(owner),
+        });
+      const originalMeta = structuredClone(meta);
+      const previousFunction = process.env.V2_ORCHESTRATOR_FUNCTION;
+      vi.stubEnv('V2_ORCHESTRATOR_FUNCTION', configuredName);
+      lambdaMock.resetHistory();
+      try {
+        const first = await request();
+        expect(first.statusCode).toBe(202);
+        const { review } = JSON.parse(first.body);
+        expect(review).toMatchObject({ state: 'REQUESTED', attempt: 1, intentId: intent.id });
+        runningExecution = `pr-review-${review.reviewId}-1`;
+        const [launch] = lambdaMock.commandCalls(InvokeCommand, { FunctionName: configuredName });
+        expect(launch.args[0].input).toMatchObject({ DurableExecutionName: runningExecution });
+        expect(JSON.parse(Buffer.from(launch.args[0].input.Payload).toString())).toMatchObject({
+          action: 'pr-review',
+          reviewId: review.reviewId,
+          intentId: intent.id,
+        });
+        const row = [...procStore.values()].find((item) => item.reviewId === review.reviewId);
+        Object.assign(row, {
+          state: 'RUNNING',
+          deadlineAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+        });
+        const again = await request();
+        expect(again.statusCode).toBe(202);
+        expect(JSON.parse(again.body).review).toMatchObject({
+          reviewId: review.reviewId,
+          state: 'RUNNING',
+          attempt: 1,
+        });
+        expect(
+          lambdaMock.commandCalls(InvokeCommand, { FunctionName: configuredName }),
+        ).toHaveLength(1);
+        expect(lambdaMock.commandCalls(ListDurableExecutionsByFunctionCommand)).toHaveLength(2);
+        expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META'))).toEqual(originalMeta);
+      } finally {
+        vi.stubEnv('V2_ORCHESTRATOR_FUNCTION', previousFunction);
+      }
+    },
+  );
+
+  it('refuses a non-member and a viewer before launching a review', async () => {
+    const owner = randomUUID();
+    const projectId = await seedV2Project(owner);
+    const intent = JSON.parse((await createIntent(owner, projectId)).body);
+    const viewer = randomUUID();
+    await seedMembership(projectId, viewer, 'viewer');
+    lambdaMock.resetHistory();
+    for (const sub of [randomUUID(), viewer]) {
+      const result = await handler({
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intent.id}/reviews`,
+        pathParameters: { projectId, intentId: intent.id },
+        body: JSON.stringify({ target: { kind: 'final', repository: 'owner/repo' } }),
+        ...claims(sub),
+      });
+      expect(result.statusCode).toBe(403);
+    }
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
+  });
+});

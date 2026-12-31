@@ -18,6 +18,7 @@
 // digest, so the context stays far below the Gateway's per-header limit.
 import { MCP_GRANT_MODES, gatewayPolicyDigest, normalizeGatewayScope } from '../gateway-grant.js';
 import { scopeFromGrantAndSession } from './gateway-session.js';
+import { PR_REVIEW_SCOPE_FIELDS } from '../pr-review.js';
 
 export const CONTEXT_HEADER = 'x-aidlc-context';
 export const CONTEXT_POLICY_HEADER = 'x-aidlc-context-policy';
@@ -41,6 +42,8 @@ const GRANTED_FIELDS = Object.freeze([
   'orchestratorRunId',
 ]);
 const VERIFIED_FIELDS = Object.freeze(['stageInstanceId']);
+const grantedFields = (mode) =>
+  mode === 'pr-review' ? [...GRANTED_FIELDS, ...PR_REVIEW_SCOPE_FIELDS] : GRANTED_FIELDS;
 const ASSERTED_FIELDS = Object.freeze([
   'role',
   'stageAttempt',
@@ -138,7 +141,7 @@ const count = (value) => Number.isInteger(value) && value >= 0;
 export const encodeGatewayContext = ({ grant, scope, role }) => {
   const payload = {
     v: CONTEXT_VERSION,
-    granted: pick(grant, GRANTED_FIELDS),
+    granted: pick(grant, grantedFields(grant.mode)),
     verified: pick(scope, VERIFIED_FIELDS),
     asserted: { ...pick(scope, ASSERTED_FIELDS), role },
   };
@@ -151,7 +154,7 @@ export const encodeGatewayContext = ({ grant, scope, role }) => {
 const validatePayload = (payload) => {
   if (!exactKeys(payload, TOP_FIELDS) || payload.v !== CONTEXT_VERSION) throw invalid();
   const { granted, verified, asserted } = payload;
-  if (!exactKeys(granted, GRANTED_FIELDS)) throw invalid();
+  if (!exactKeys(granted, grantedFields(granted?.mode))) throw invalid();
   if (!exactKeys(verified, VERIFIED_FIELDS)) throw invalid();
   if (!exactKeys(asserted, ASSERTED_FIELDS)) throw invalid();
   if (typeof granted.grantId !== 'string' || !granted.grantId) throw invalid();

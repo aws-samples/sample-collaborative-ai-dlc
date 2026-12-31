@@ -419,6 +419,7 @@ const main = async () => {
   const { runStage } = await import('./commands/run-stage.js');
   const { createRunStageStart } = await import('./commands/run-stage-start.js');
   const { createInitWsStart } = await import('./commands/init-ws-start.js');
+  const { createPrReviewStart, runPrReviewSession } = await import('./commands/pr-review.js');
   const { createNativePrepareStart, nativePrepare } = await import('./commands/native-prepare.js');
   const { createNativeTurnStart, nativeTurn } = await import('./commands/native-turn.js');
   const { createDiscussionAssistStart } = await import('./commands/discussion-assist-start.js');
@@ -553,6 +554,24 @@ const main = async () => {
   // background job holds the SAME busy tracker the server uses for /ping, so
   // the session stays HealthyBusy for the job's lifetime.
   const busy = createBusyTracker();
+  const reviewJobs = new Map();
+  const completedReviewJobs = new Map();
+  handlers.prReviewStart = (p, context) =>
+    createPrReviewStart({
+      run: (q) =>
+        runPrReviewSession(q, {
+          store,
+          workspaceDir,
+          mcpEntry,
+          env: context.env,
+          availableClis: context.availableClis,
+        }),
+      sendCallbackSuccess: sendStageCallbackSuccess,
+      sendCallbackHeartbeat: sendStageCallbackHeartbeat,
+      busy,
+      activeJobs: reviewJobs,
+      completedJobs: completedReviewJobs,
+    })(p);
   handlers.runStageStart = createRunStageStartHandler({
     createRunStageStart,
     runStage: (q, context) => handlers.runStage(q, context),

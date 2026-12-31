@@ -581,7 +581,7 @@ const mapNote = (n) => ({
   version: n.updated_at || n.created_at,
 });
 
-const listPaginated = async (ctx, url) => {
+const listPaginated = async (ctx, url, { strict = false } = {}) => {
   const rows = [];
   for (let page = 1; page <= 100; page += 1) {
     const separator = url.includes('?') ? '&' : '?';
@@ -590,18 +590,26 @@ const listPaginated = async (ctx, url) => {
     if (!res.ok) {
       throw new ProviderError(res.status || 400, data?.message || 'Failed to list comments');
     }
-    if (!Array.isArray(data)) break;
+    if (!Array.isArray(data)) {
+      if (strict) throw new ProviderError(502, 'Invalid comment page');
+      return rows;
+    }
     rows.push(...data);
-    if (data.length < 100) break;
+    if (data.length < 100) return rows;
   }
+  if (strict) throw new ProviderError(502, 'PR comments exceed the inspection limit');
   return rows;
 };
 
-const listPRComments = async (ctx, repoId, mrIid) => {
+const listPRComments = async (ctx, repoId, mrIid, { strict = false } = {}) => {
   const project = encodeProject(repoId, ctx);
   const [notes, discussions] = await Promise.all([
-    listPaginated(ctx, `${apiRoot(ctx)}/projects/${project}/merge_requests/${mrIid}/notes`),
-    listPaginated(ctx, `${apiRoot(ctx)}/projects/${project}/merge_requests/${mrIid}/discussions`),
+    listPaginated(ctx, `${apiRoot(ctx)}/projects/${project}/merge_requests/${mrIid}/notes`, {
+      strict,
+    }),
+    listPaginated(ctx, `${apiRoot(ctx)}/projects/${project}/merge_requests/${mrIid}/discussions`, {
+      strict,
+    }),
   ]);
 
   const inlineComments = [];
@@ -1081,19 +1089,29 @@ const getPullRequestState = async (ctx, repoId, mrIid) => {
   return status?.state ?? null;
 };
 
-const getPullRequestStatus = async (ctx, repoId, mrIid) => {
+const getPullRequestStatus = async (ctx, repoId, mrIid, { review = false } = {}) => {
   const project = encodeProject(repoId, ctx);
   const res = await glFetch(ctx, `${apiRoot(ctx)}/projects/${project}/merge_requests/${mrIid}`);
   if (!res.ok) return null;
   const mr = await res.json();
   return {
+    ...(review
+      ? {
+          body: mr.description ?? '',
+          sameRepository: Boolean(
+            mr.source_project_id && mr.source_project_id === mr.target_project_id,
+          ),
+        }
+      : {}),
     providerId: mr.id,
     number: mr.iid,
     url: mr.web_url,
     sourceBranch: mr.source_branch ?? null,
     targetBranch: mr.target_branch ?? null,
     headSha: mr.sha ?? mr.diff_refs?.head_sha ?? null,
-    targetSha: mr.diff_refs?.base_sha ?? null,
+    targetSha: review
+      ? await getBranchHead(ctx, repoId, mr.target_branch)
+      : (mr.diff_refs?.base_sha ?? null),
     state: mr.state === 'opened' ? 'open' : mr.state === 'merged' ? 'merged' : 'closed',
     draft: Boolean(mr.draft || mr.work_in_progress || /^draft:/i.test(mr.title ?? '')),
     mergeable:
@@ -1111,6 +1129,12 @@ const getPullRequestStatus = async (ctx, repoId, mrIid) => {
     updatedAt: mr.updated_at ?? null,
     title: mr.title ?? '',
   };
+};
+const getPullRequestReviewInput = async (ctx, repoId, number) => {
+  const pr = await getPullRequestStatus(ctx, repoId, number, { review: true });
+  return pr
+    ? { ...pr, comments: await listPRComments(ctx, repoId, number, { strict: true }) }
+    : null;
 };
 
 const setPullRequestDraft = async (ctx, repoId, mrIid, draft) => {
@@ -1253,6 +1277,7 @@ export {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,
@@ -1302,6 +1327,7 @@ export default {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,

@@ -155,6 +155,7 @@ export const buildPrReviewRow = ({
   mergeBaseSha = null,
   trigger,
   requestedBy = null,
+  pullRequest = null,
   now,
 }) => {
   if (!['on-request', 'automatic'].includes(trigger)) throw new Error('Invalid PR review trigger');
@@ -175,6 +176,7 @@ export const buildPrReviewRow = ({
     mergeBaseSha,
     trigger,
     requestedBy,
+    pullRequest,
     prompt,
     state: 'REQUESTED',
     revision: 1,

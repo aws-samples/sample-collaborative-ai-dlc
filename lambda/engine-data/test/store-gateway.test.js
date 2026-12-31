@@ -19,6 +19,7 @@ import { createRemoteProcessStore } from '../../agentcore/engine-data-client.js'
 import { scopeStageAttempt } from '../../shared/stage-attempt.js';
 import { stageInstanceId as planStageInstanceId } from '../../shared/v2-execution-plan.js';
 import { createStoreGateway } from '../store-gateway.js';
+import { prReviewIdentity, prReviewScope } from '../../shared/pr-review.js';
 
 const NOW = Date.parse('2026-10-18T12:00:00.000Z');
 const KID = 'kid-1';
@@ -102,7 +103,21 @@ const NATIVE_TURN = {
   requestId: '7b0a3f0e-4f5c-4c49-9b8a-0d6f2c1e9a10',
   recordedAt: '2026-11-23T12:00:00.000Z',
 };
+const REVIEW = {
+  projectId: 'p-1',
+  intentId: 'i-1',
+  executionId: 'e-1',
+  reviewId: 'review-1',
+  repository: 'github:owner/repo',
+  number: '7',
+  headSha: 'a'.repeat(40),
+  revision: 2,
+  state: 'RUNNING',
+  deadlineAt: '2099-01-01T00:00:00.000Z',
+};
+const REVIEW_METHODS = new Set(['getPrReview', 'preparePrReview', 'submitPrReview']);
 const metaFor = (method) => {
+  if (REVIEW_METHODS.has(method)) return { ...META, status: 'SUCCEEDED' };
   if (method === 'recordNativeWorkspace') return NATIVE_META;
   if (method === 'recordNativeInstall') return PREPARED_META;
   if (method === 'recordNativeConversation') return INSTALLED_META;
@@ -115,7 +130,12 @@ const items = (overrides = {}) => ({ META, 'STAGE#si-1': STAGE, ...overrides });
 const seed = (rows = items()) => {
   ddb.reset();
   ddb.on(GetCommand).callsFake(({ Key }) => ({
-    Item: Key.pk === 'EXEC#e-1' ? (rows[Key.sk] ?? undefined) : undefined,
+    Item:
+      Key.pk === 'EXEC#e-1'
+        ? (rows[Key.sk] ?? undefined)
+        : Key.pk.startsWith('PRREVIEW#')
+          ? REVIEW
+          : undefined,
   }));
   ddb.on(QueryCommand).resolves({ Items: [] });
   ddb.on(PutCommand).resolves({});
@@ -152,6 +172,17 @@ const commandInputs = () =>
 
 // One representative call per allowlisted method, shaped like the runtime's.
 const CALLS = {
+  getPrReview: [prReviewIdentity(REVIEW)],
+  preparePrReview: [
+    { ...prReviewIdentity(REVIEW), expectedRevision: 2, mergeBaseSha: 'b'.repeat(40) },
+  ],
+  submitPrReview: [
+    {
+      ...prReviewIdentity(REVIEW),
+      expectedRevision: 2,
+      result: { summary: 'Done', verdict: 'satisfied', findings: [], checks: [] },
+    },
+  ],
   appendEvent: [{ executionId: 'e-1', type: 'v2.stage.running', stageInstanceId: 'si-1' }],
   getStage: ['e-1', 'si-1', { consistentRead: true }],
   getExecution: ['e-1', { consistentRead: true }],
@@ -256,6 +287,7 @@ const CALLS = {
 // STAGE# row an argument names.
 const scopeReads = (method) => {
   if (method === 'createExecution') return 0;
+  if (REVIEW_METHODS.has(method)) return 2;
   const stageArgs = {
     updateStageState: 1,
     recordSensorRun: 1,
@@ -300,7 +332,12 @@ describe('engine-data transport equivalence', () => {
 
       seed(rows);
       const audit = [];
-      const remote = await remoteStore({ audit });
+      const remote = await remoteStore({
+        audit,
+        ...(REVIEW_METHODS.has(method)
+          ? { scope: { ...EXECUTION, mode: 'pr-review', ...prReviewScope(REVIEW) } }
+          : {}),
+      });
       const viaLambda = await outcome(() => remote[method](...CALLS[method]));
       const remoteCalls = commandInputs().slice(scopeReads(method));
 
@@ -1650,7 +1687,12 @@ describe('runtime_mcp_credentials = gateway_only', () => {
       if (method === 'createExecution') seed(items({ META: undefined }));
       else seedStoredCredentials(metaFor(method));
       const response = await call(EXECUTION, method, CALLS[method]);
-      expect(response.error?.name, method).not.toBe('EngineDataAccessDenied');
+      if (REVIEW_METHODS.has(method))
+        expect(response.error).toMatchObject({
+          name: 'EngineDataAccessDenied',
+          code: 'op_not_allowed',
+        });
+      else expect(response.error?.name, method).not.toBe('EngineDataAccessDenied');
       expect(JSON.stringify(response)).not.toContain(SENTINEL);
     },
   );

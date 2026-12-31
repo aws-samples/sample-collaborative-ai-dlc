@@ -1,4 +1,5 @@
 import { executionAttachments } from '../shared/intent-attachment-keys.js';
+import { activePrReview } from '../shared/pr-review.js';
 // engine-data: the server side of the runtime's execution-owned objects.
 //
 // Each blob call arrives as `{ op: 'blob.<name>', args: [input], grant }` and is
@@ -176,7 +177,7 @@ export const createBlobGateway = ({
   const authorize = async (event, record) => {
     const grant = await verifyGrantOrDeny(verifyGrant, event?.grant);
     Object.assign(record, grantAudit(grant));
-    if (!ENGINE_GRANT_MODES.has(grant.mode) && grant.mode !== 'discussion') {
+    if (!ENGINE_GRANT_MODES.has(grant.mode) && !['discussion', 'pr-review'].includes(grant.mode)) {
       deny('grant_mode_not_allowed');
     }
 
@@ -189,6 +190,7 @@ export const createBlobGateway = ({
       deny(grant.mode === 'discussion' ? 'grant_mode_not_allowed' : 'op_not_allowed');
     }
     if (grant.mode === 'conflict') deny('op_not_allowed');
+    if (grant.mode === 'pr-review' && name !== 'readCustomRules') deny('op_not_allowed');
     const { args } = event;
     if (!Array.isArray(args) || args.length !== 1 || hasPrototypeKey(args)) {
       deny('invalid_arguments');
@@ -207,6 +209,8 @@ export const createBlobGateway = ({
       deny('attachment_not_found');
     }
     denyReplacedRun(grant, meta);
+    if (grant.mode === 'pr-review')
+      await activePrReview(createStore(), grant).catch(() => deny('review_not_active'));
     return { grant, name, input: result.data, meta };
   };
 

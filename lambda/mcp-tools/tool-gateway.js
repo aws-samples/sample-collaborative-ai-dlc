@@ -17,6 +17,7 @@
 // process store's transactional ownership guards stay authoritative for every
 // write. Every decision — allow, deny, or handler failure — is audited.
 import { z } from 'zod';
+import { createPrReviewBridge } from '../shared/mcp/pr-review-bridge.js';
 import { buildToolHandlers, toolSchemas } from '../shared/mcp/server.js';
 import { decodeGatewayContext } from '../shared/mcp/gateway-context.js';
 import {
@@ -125,15 +126,18 @@ export const createToolGateway = ({
     });
     const { bridge, ready, settle } = settleBridge(
       store
-        ? createProcessBridge({
-            store,
-            graphWriter: {
-              recordQuestion: (input) => graph.withWriter((writer) => writer.recordQuestion(input)),
-            },
-            broadcast: (payload) => broadcastToIntent(scope.intentId, payload),
-            scope,
-            ...bridgeOptions,
-          })
+        ? scope.reviewId
+          ? createPrReviewBridge({ store, scope })
+          : createProcessBridge({
+              store,
+              graphWriter: {
+                recordQuestion: (input) =>
+                  graph.withWriter((writer) => writer.recordQuestion(input)),
+              },
+              broadcast: (payload) => broadcastToIntent(scope.intentId, payload),
+              scope,
+              ...bridgeOptions,
+            })
         : null,
     );
     await ready?.();

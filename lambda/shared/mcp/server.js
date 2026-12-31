@@ -19,6 +19,7 @@
 
 import { GraphWriteError } from './graph-writer.js';
 import { COMMIT_TYPES } from '../commit-description.js';
+import { prReviewResultShape } from '../pr-review.js';
 
 // The capability-registry handler ids (aidlc-capabilities.js RUNTIME_HANDLERS)
 // this module implements. Checked against the registry by a test, so a
@@ -216,6 +217,7 @@ export const buildToolHandlers = ({ writer, graph, bridge }) => {
       guard(() => bridge.describeChanges({ type, scope, summary, breaking, breakingChange })),
     emit_stage_note: ({ summary, type, loopBackRecommended }) =>
       guard(() => bridge.emitStageNote({ summary, type, loopBackRecommended })),
+    submit_pr_review: (result) => guard(() => bridge.submitPrReview(result)),
     submit_review: ({ reviewer, verdict, findings, round, crossUnitFindings }) =>
       guard(() =>
         bridge.submitReview({
@@ -259,6 +261,7 @@ export const AUTHOR_TOOLS = [
 ];
 
 export const REVIEWER_TOOLS = [...READ_TOOLS, 'submit_review'];
+export const PR_REVIEWER_TOOLS = [...READ_TOOLS, 'submit_pr_review'];
 export const WORKSPACE_DETECTION_TOOLS = ['record_project_type'];
 // Offered only to the session that owns a stage, whose changes the engine
 // commits; persona, reviewer and non-stage sessions don't get it.
@@ -295,13 +298,15 @@ const policyTools = (policy, { checkpointOwner = true } = {}) => {
 };
 
 export const assertMcpRole = (role) => {
-  if (!['author', 'reviewer', 'reader'].includes(role)) throw new Error('Invalid MCP role');
+  if (!['author', 'reviewer', 'reader', 'pr-reviewer'].includes(role))
+    throw new Error('Invalid MCP role');
 };
 
 export const toolsForRole = (role, stageId = null, policy = null, options = {}) => {
   assertMcpRole(role);
   if (role === 'reader') return READ_TOOLS;
   if (role === 'reviewer') return REVIEWER_TOOLS;
+  if (role === 'pr-reviewer') return PR_REVIEWER_TOOLS;
   const base =
     stageId === 'workspace-detection'
       ? [...AUTHOR_TOOLS, ...WORKSPACE_DETECTION_TOOLS]
@@ -332,6 +337,11 @@ export const handlersForRole = (allHandlers, role, stageId = null, policy = null
 // SDK + zod are present). Kept here as a single source so the catalog is
 // assertable and registration stays a thin loop.
 export const toolSchemas = (z, policy = null, options = {}) => ({
+  submit_pr_review: {
+    description:
+      'Submit the pull request review once: summary, whether it solves its problem (satisfied, not-satisfied or inconclusive), findings with severity P0-P3, repository-relative file and line range, problem, suggestedFix and evidence, and checks actually run (or not-run with a reason). This records a review only; it never approves, merges or posts to the provider.',
+    shape: prReviewResultShape(z),
+  },
   get_artifact: {
     description:
       'Fetch one business artifact by id. Use mode "toc" or "summary" to avoid loading full markdown unless needed.',
