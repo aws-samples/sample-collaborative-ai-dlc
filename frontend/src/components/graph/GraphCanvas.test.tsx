@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { UiLanguagePicker } from '@/components/layout/UiLanguagePicker';
+import { uiI18n } from '@/lib/i18n';
 import { GraphCanvas } from './GraphCanvas';
 import { MINIMAP_WIDTH } from './GraphMinimap';
 import type { GraphNode, GraphEdge } from '@/services/sprintGraph';
@@ -368,6 +370,135 @@ describe('GraphCanvas zoom widget', () => {
     expect(zoomOut).toBeInTheDocument();
     expect(fitBtn).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /recenter/i })).toBeNull();
+  });
+});
+
+describe('GraphCanvas language switch', () => {
+  afterEach(async () => {
+    await act(async () => {
+      await uiI18n.changeLanguage('en');
+    });
+  });
+
+  it('translates the hierarchy bands in place', async () => {
+    const { container } = await renderCanvas();
+    fireEvent.keyDown(window, { key: '2' });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    const svg = container.querySelector('svg[role="group"]')!;
+    const band = [...svg.querySelectorAll('text')].find((text) => text.textContent === 'Intent')!;
+    const view = svg.getAttribute('viewBox')!;
+    expect(band).toBeInTheDocument();
+    for (const language of ['ja', 'en']) {
+      await act(async () => {
+        await uiI18n.changeLanguage(language);
+      });
+      expect(band).toHaveTextContent(language === 'ja' ? 'インテント' : 'Intent');
+      expect(svg).toHaveAttribute('viewBox', view);
+    }
+  });
+
+  it('returns focus to search when a language switch filters out the selected card', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const nodes = [...NODES, { id: 'q', type: 'Question', label: '(unnamed)' }];
+    render(
+      <TooltipProvider>
+        <UiLanguagePicker />
+        <GraphCanvas nodes={nodes} edges={EDGES} />
+      </TooltipProvider>,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(32);
+    });
+    const picker = screen.getByRole('combobox');
+    const search = screen.getByRole('textbox');
+    await user.selectOptions(picker, 'ja');
+    await user.type(search, '質問');
+    const card = screen.getByRole('button', { name: '質問: 質問' });
+    await act(async () => {
+      card.focus();
+      fireEvent.keyDown(card, { key: 'Enter' });
+    });
+    expect(screen.getByRole('heading', { name: '質問' })).toHaveFocus();
+
+    await user.selectOptions(picker, 'en');
+    expect(picker).toHaveFocus();
+    expect(card).not.toBeInTheDocument();
+    const panel = screen.getByRole('region', { name: 'Question details' });
+    await user.click(within(panel).getByRole('button', { name: 'Close node details' }));
+    expect(panel).not.toBeInTheDocument();
+    expect(search).toHaveValue('質問');
+    expect(search).toHaveFocus();
+  });
+
+  it('updates the open inspector and cards without moving the map or taking focus', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const nodes = [
+      ...NODES,
+      { id: 'q', type: 'Question', label: '(unnamed)' },
+      ...Array.from({ length: 4 }, (_, i) => ({
+        id: 'shared-' + i,
+        type: 'TeamKnowledge',
+        label: 'Record ' + i,
+      })),
+    ];
+    render(
+      <TooltipProvider>
+        <UiLanguagePicker />
+        <GraphCanvas nodes={nodes} edges={EDGES} />
+      </TooltipProvider>,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(32);
+    });
+    const picker = screen.getByRole('combobox');
+    const beta = screen.getByRole('button', { name: 'Artifact: Beta' });
+    const cluster = screen.getByRole('button', { name: /^Team knowledge: 4/ });
+    const question = screen.getByRole('button', { name: 'Question: Question' });
+    const svg = beta.closest('svg')!;
+    fireEvent.keyDown(beta, { key: 'Enter' });
+    const panel = screen.getByRole('region', { name: 'Artifact details' });
+    const close = within(panel).getByRole('button', { name: 'Close node details' });
+    const positions = () =>
+      Array.from(svg.querySelectorAll('g[role="button"]'), (card) =>
+        card.getAttribute('transform'),
+      );
+    const before = positions();
+    const view = svg.getAttribute('viewBox');
+
+    for (const language of ['ja', 'en']) {
+      await user.selectOptions(picker, language);
+      const ja = language === 'ja';
+      expect(picker).toHaveFocus();
+      expect(
+        screen.getByRole('heading', { name: ja ? 'ナレッジグラフ' : 'Knowledge graph' }),
+      ).toBeVisible();
+      expect(beta).toHaveAttribute('aria-pressed', 'true');
+      expect(within(panel).getByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+      expect.soft(panel).toHaveAccessibleName(ja ? '成果物の詳細' : 'Artifact details');
+      expect.soft(close).toHaveAccessibleName(ja ? 'ノードの詳細を閉じる' : 'Close node details');
+      expect.soft(beta).toHaveAccessibleName(ja ? '成果物: Beta' : 'Artifact: Beta');
+      expect.soft(question).toHaveTextContent(ja ? '質問' : 'Question');
+      expect
+        .soft(cluster)
+        .toHaveAccessibleName(
+          ja
+            ? 'チームナレッジ: 共有レコード 4 件。表示する'
+            : 'Team knowledge: 4 shared records. Show them',
+        );
+      expect.soft(cluster).toHaveTextContent(ja ? 'チームナレッジ（4）' : 'Team knowledge (4)');
+      expect.soft(cluster).toHaveTextContent(ja ? 'クリックして表示' : 'Click to show');
+      expect(positions()).toEqual(before);
+      expect(svg).toHaveAttribute('viewBox', view!);
+    }
+    fireEvent.click(close);
+    expect(beta).toHaveFocus();
+    await act(async () => {
+      await uiI18n.changeLanguage('ja');
+    });
+    expect(beta).toHaveFocus();
+    expect(beta).toHaveAccessibleName('成果物: Beta');
   });
 });
 

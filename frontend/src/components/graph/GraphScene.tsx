@@ -1,4 +1,4 @@
-import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import {
   memo,
   useId,
@@ -18,6 +18,7 @@ import {
   NODE_H,
   NODE_RX,
   NODE_W,
+  PHASES,
   getNodeCfg,
   graphDepths,
   hullPath,
@@ -343,15 +344,15 @@ const NodeCard = memo(function NodeCard({
   arrival,
   actions,
 }: NodeCardProps) {
+  const { t } = useTranslation();
   const cfg = getNodeCfg(node.type);
   const isCluster = Boolean(node.cluster);
   const Icon = isCluster ? Brain : cfg.icon;
   const label = node.label || node.type;
   const accessibleName = isCluster
-    ? uiI18n.t(
-        expanded ? 'graphScene.teamKnowledgeGroupThem' : 'graphScene.teamKnowledgeShowThem',
-        { count: node.cluster!.count },
-      )
+    ? t(expanded ? 'graphScene.teamKnowledgeGroupThem' : 'graphScene.teamKnowledgeShowThem', {
+        count: node.cluster!.count,
+      })
     : `${cfg.label}: ${node.label}`;
   const emphasized = selected || hovered || isCluster;
   const arrivalStyle = {
@@ -529,9 +530,7 @@ const NodeCard = memo(function NodeCard({
               <span className="line-clamp-2 break-words">{label}</span>
               {isCluster && (
                 <span className="mt-0.5 text-2xs font-normal text-muted-foreground">
-                  {expanded
-                    ? uiI18n.t('graphScene.clickToGroup')
-                    : uiI18n.t('graphScene.clickToShow')}
+                  {expanded ? t('graphScene.clickToGroup') : t('graphScene.clickToShow')}
                 </span>
               )}
             </div>
@@ -585,6 +584,7 @@ export const GraphScene = memo(function GraphScene({
   denseEdges,
   actions,
 }: GraphSceneProps) {
+  useTranslation();
   const keys = useMemo(() => edgeKeys(edges), [edges]);
   const bends = useMemo(() => parallelBends(edges), [edges]);
   const geometries = useMemo(
@@ -648,7 +648,7 @@ export const GraphScene = memo(function GraphScene({
               fontSize={13}
               letterSpacing={0.6}
             >
-              {band.label}
+              {PHASES.find((phase) => phase.id === band.phase)?.label ?? band.label}
             </text>
           </g>
         ))}

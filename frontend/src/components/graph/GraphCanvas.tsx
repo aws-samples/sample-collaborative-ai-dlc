@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   memo,
   useState,
@@ -795,7 +796,9 @@ export function GraphCanvas({
     if (selectedNode) {
       nodePanelHeadingRef.current?.focus();
     } else if (previousSelectedNode) {
-      nodeElements.current.get(previousSelectedNode)?.focus();
+      // A language switch can filter out the selected card while its panel stays open.
+      const target = nodeElements.current.get(previousSelectedNode) ?? searchRef.current;
+      target?.focus();
     }
     previousSelectedNodeRef.current = selectedNode;
   }, [selectedNode]);
@@ -864,15 +867,37 @@ export function GraphCanvas({
   }, [panelOpen]);
   useEffect(() => () => cancelAnimationFrame(panelFrameRef.current), []);
 
+  // Translate from source records, keeping layout and camera inputs stable.
+  // The synthetic cluster already has a label from when it was collapsed.
+  const { t } = useTranslation();
+  const displayLabels = useMemo(() => {
+    const labels = formatNodeLabels(rawNodes);
+    if (knowledgeCluster && !knowledgeExpanded) {
+      labels.set(
+        TEAM_KNOWLEDGE_CLUSTER_ID,
+        t('graphTypes.teamKnowledgeCount', { count: knowledgeCluster.count }),
+      );
+    }
+    return labels;
+  }, [rawNodes, knowledgeCluster, knowledgeExpanded, t]);
+  const displayNodes = useMemo(
+    () =>
+      nodes.map((node) => {
+        const label = displayLabels.get(node.id);
+        return label === undefined || label === node.label ? node : { ...node, label };
+      }),
+    [nodes, displayLabels],
+  );
+
   // ---- Filtered data ----
   const filteredNodeIds = useMemo(() => {
     const ids = new Set<string>();
-    nodes.forEach((n) => {
+    displayNodes.forEach((n) => {
       if (revealed && !revealed.has(n.id)) return;
       if (nodeMatchesType(n, typeFilters) && nodeMatchesSearch(n, search)) ids.add(n.id);
     });
     return ids;
-  }, [nodes, typeFilters, search, revealed]);
+  }, [displayNodes, typeFilters, search, revealed]);
 
   // A filter, a search or a replay step changes what is on the map: refit so
   // it fills the canvas.
@@ -882,20 +907,15 @@ export function GraphCanvas({
     if (previousFilterKeyRef.current === filterKey) return;
     previousFilterKeyRef.current = filterKey;
     if (!settled) return;
-    const ids = new Set<string>();
-    layoutRef.current.forEach((n) => {
-      if (revealed && !revealed.has(n.id)) return;
-      if (nodeMatchesType(n, typeFilters) && nodeMatchesSearch(n, search)) ids.add(n.id);
-    });
-    fitCameraRef.current(ids);
+    fitCameraRef.current(filteredNodeIds);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey, settled]);
 
   filteredNodeIdsRef.current = filteredNodeIds;
 
   const visibleNodes = useMemo(
-    () => nodes.filter((node) => filteredNodeIds.has(node.id)),
-    [nodes, filteredNodeIds],
+    () => displayNodes.filter((node) => filteredNodeIds.has(node.id)),
+    [displayNodes, filteredNodeIds],
   );
   // Card shadows are extra shapes on every card; keep them for maps people
   // read card by card.
@@ -1345,7 +1365,7 @@ export function GraphCanvas({
   };
 
   // ---- Derived ----
-  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const nodeMap = useMemo(() => new Map(displayNodes.map((n) => [n.id, n])), [displayNodes]);
   const selectedNodeData = selectedNode ? nodeMap.get(selectedNode) : null;
   const rootId = useMemo(() => findRootNode(rawNodes)?.id, [rawNodes]);
   const typeCounts = useMemo(() => {

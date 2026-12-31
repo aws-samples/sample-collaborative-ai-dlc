@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { uiI18n } from '@/lib/i18n';
 import { useState, type ReactNode, type RefObject } from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
@@ -31,13 +32,14 @@ export function GraphNodePanel({
   onSelectNode,
   headingRef,
 }: GraphNodePanelProps) {
+  const { t } = useTranslation();
   const cfg = getNodeCfg(selectedNodeData.type);
   const Icon = cfg.icon;
   const nodeEdges = edges.filter((e) => e.source === selectedNode || e.target === selectedNode);
 
   return (
     <section
-      aria-label={uiI18n.t('graphNodePanel.typeDetails', { type: cfg.label })}
+      aria-label={t('graphNodePanel.typeDetails', { type: cfg.label })}
       // A sheet from the bottom on a phone. From `md` a card on the canvas: it
       // keeps the 24 px gutter of the app shell free, where the grip of the
       // activity panel stands.
@@ -56,7 +58,7 @@ export function GraphNodePanel({
             size="icon"
             className="-mr-2 -mt-1 h-7 w-7 shrink-0"
             onClick={() => onSelectNode(null)}
-            aria-label={uiI18n.t('graphNodePanel.closeNodeDetails')}
+            aria-label={t('graphNodePanel.closeNodeDetails')}
           >
             <X className="h-3.5 w-3.5" />
           </Button>
