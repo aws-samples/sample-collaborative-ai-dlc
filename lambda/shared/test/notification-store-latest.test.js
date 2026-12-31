@@ -304,6 +304,23 @@ describe('put latest: a replay of the occurrence the record shows', () => {
   });
 });
 
+describe('put latest: a replay that names a later time', () => {
+  it('changes nothing: the record keeps its time and its read state', async () => {
+    const { store, time } = setup();
+    const t = thread();
+    const first = (await store.putLatestNotification(t.reply('dm-a', T0))).notification;
+    await store.markNotificationRead(first);
+    const before = await getRawItem(tableName, first);
+
+    time.now = T0 + MINUTE;
+    const replay = await store.putLatestNotification(t.reply('dm-a', T0 + MINUTE));
+
+    expect(replay.stored).toBe(false);
+    expect(await getRawItem(tableName, first)).toEqual(before);
+    expect(await store.countUnreadNotifications({ recipientKey: t.recipientKey })).toBe(0);
+  });
+});
+
 describe('put latest: expiry', () => {
   it('lets a new occurrence replace an expired record that is not deleted yet', async () => {
     const { store, time } = setup();
@@ -350,7 +367,7 @@ describe('put latest: expiry', () => {
 
     const result = await store.putLatestNotification(t.reply('dm-late', T0));
 
-    expect(result).toEqual({ stored: false, notification: null });
+    expect(result).toEqual({ stored: false, expired: true, notification: null });
     expect(client.requests).toEqual(['GetCommand']);
     expect(await getRawItem(tableName, t)).toBeUndefined();
   });

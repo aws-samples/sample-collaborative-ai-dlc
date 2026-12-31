@@ -155,12 +155,6 @@ variable "realtime_doc_secret_param_arn" {
   type        = string
 }
 
-variable "doc_token_enforce" {
-  description = "Enforce realtime scope tokens on the Yjs upgrade path (operational kill switch)"
-  type        = bool
-  default     = true
-}
-
 variable "image_tag" {
   description = "Tag of a pre-built image in the yjs-server ECR repository. When set, the image is not built here."
   type        = string

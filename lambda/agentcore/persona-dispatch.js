@@ -26,6 +26,7 @@ import { resolveStageModel } from './model-resolver.js';
 import { renderConversationLanguageBlock } from '../shared/conversation-language.js';
 import { attachmentPromptManifest } from './attachments.js';
 import {
+  ARTIFACT_CONTENT_RULES,
   hasInvokeToken,
   invokeDialectAnnex,
   invokesCheckpointLog,
@@ -124,6 +125,7 @@ export const composePersonaPrompt = ({
     `## ${roleLabel(role)} role`,
     neutralizeTokens(persona) || `(no ${role} persona supplied)`,
     knowledge ? `\n## Reference knowledge\n${neutralizeTokens(knowledge)}` : '',
+    ...(mcpRole === 'author' ? ['', ARTIFACT_CONTENT_RULES] : []),
     ...(hasInvokeToken(persona, knowledge)
       ? [
           '',
@@ -179,6 +181,8 @@ export const dispatchPersona = async ({
   stageId,
   stageInstanceId,
   stageAttempt,
+  // The "Request changes" revision whose confirmation the session's writes carry.
+  validationRound = 0,
   unitSlug,
   sectionIndex,
   ids,
@@ -192,6 +196,8 @@ export const dispatchPersona = async ({
   // sessions only run for release catalogs); the reviewer passes it explicitly
   // so an unpinned review runs uncapped.
   maxTurns = agentBlock?.maxTurns ?? null,
+  // AGENT.disallowedTools for this session, defaulted and passed like maxTurns.
+  disallowedTools = agentBlock?.disallowedTools ?? null,
   // Conversation language from the intent META (#784); stated in the persona
   // prompt the same way the lead's stage prompt states it.
   conversationLanguage = null,
@@ -224,6 +230,7 @@ export const dispatchPersona = async ({
       stageId,
       stageInstanceId,
       stageAttempt,
+      ...(policy && validationRound ? { validationRound } : {}),
       unitSlug,
       sectionIndex,
       role: mcpRole,
@@ -267,6 +274,7 @@ export const dispatchPersona = async ({
                 scope,
                 env,
                 maxTurns,
+                disallowedTools,
               }),
             }
           : cli === 'codex'
@@ -282,6 +290,7 @@ export const dispatchPersona = async ({
       allowedTools: [],
       sessionId: cli === 'claude' ? ids() : null,
       maxTurns,
+      disallowedTools,
       ...mcpKwargs,
     });
     const usage = createUsageRecorder({

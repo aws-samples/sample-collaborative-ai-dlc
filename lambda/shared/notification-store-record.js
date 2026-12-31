@@ -202,6 +202,18 @@ export const validateCreateRequest = (request) => {
   return valid;
 };
 
+// The time of an event in epoch milliseconds. Throws a validation error for a
+// value that cannot be one.
+export const validateOccurredAt = (occurredAt) => {
+  if (occurredAt === undefined || occurredAt === null) {
+    throw notificationValidationError('occurredAt', 'required');
+  }
+  if (!Number.isSafeInteger(occurredAt) || occurredAt <= 0) {
+    throw notificationValidationError('occurredAt', 'invalid_type');
+  }
+  return occurredAt;
+};
+
 // The request of a record that always shows the latest occurrence of its
 // source event (for a discussion thread: the latest reply). It holds the
 // fields of a create request and two more: `occurredAt`, the time of the
@@ -212,15 +224,9 @@ export const validateLatestRequest = (request) => {
   if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
   const { occurredAt, occurrenceId, ...create } = request;
   const valid = validateCreateRequest(create);
-  if (occurredAt === undefined || occurredAt === null) {
-    throw notificationValidationError('occurredAt', 'required');
-  }
-  if (!Number.isSafeInteger(occurredAt) || occurredAt <= 0) {
-    throw notificationValidationError('occurredAt', 'invalid_type');
-  }
   return {
     request: valid,
-    occurredAt,
+    occurredAt: validateOccurredAt(occurredAt),
     occurrenceId: checkedText(occurrenceId, 'occurrenceId', OCCURRENCE_ID_MAX_BYTES),
   };
 };

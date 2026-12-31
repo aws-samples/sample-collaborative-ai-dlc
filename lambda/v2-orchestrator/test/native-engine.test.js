@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { intentSessionIdFor } from '../../shared/runtime-session-ids.js';
 import { __durableHandler } from '../index.js';
 
 // A native intent (`engine: "native"`) is not run by the stage engine: its own
@@ -118,6 +119,141 @@ describe('a native execution that reaches the orchestrator', () => {
     expect(world.deps.invokeRuntime.mock.calls.map(([payload]) => payload.command)).toEqual([
       'native-prepare-start',
     ]);
+  });
+
+  // Start resumes a failed native intent by handing it over again: the row
+  // still names the run that failed.
+  it('runs a resume on its own loop, and stops the session in the runtime the intent is pinned to', async () => {
+    const environment = {
+      runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/native',
+      runtimeEndpoint: 'revision_r_3',
+    };
+    const world = setup({
+      orchestratorRunId: 'run-failed',
+      starterName: 'Rhea Resumer',
+      environment,
+    });
+    world.deps.invokeRuntime.mockResolvedValue({
+      ok: false,
+      reason: 'native_storage_unavailable',
+    });
+
+    await expect(world.run({ durableExecutionName: 'intent-intent-launch-2' })).resolves.toEqual({
+      ok: false,
+      reason: 'native_storage_unavailable',
+      detail: null,
+    });
+
+    // The steps of a first start, with the two of a resume where they belong.
+    expect(world.steps).toEqual([
+      'load-meta',
+      'native-claim',
+      'native-resumed-event',
+      'native-prepare-event',
+      'native-resume-stop',
+      'native-prepare-dispatch',
+      'native-fail',
+      'native-fail-event',
+    ]);
+    // The claim is for the launch that the event names, and the session is
+    // stopped by the run that owns the intent: the loop asks for it first.
+    const [[claim], [owner]] = world.deps.store.updateExecution.mock.calls;
+    expect(claim).toMatchObject({
+      fromStatus: 'CREATED',
+      ifDurableExecutionName: 'intent-intent-launch-2',
+    });
+    expect(claim).not.toHaveProperty('ifOrchestratorUnclaimed');
+    expect(claim.orchestratorRunId).toMatch(/^run-/);
+    expect(owner).toEqual({ executionId: 'intent', ifOrchestratorRunId: claim.orchestratorRunId });
+    expect(world.deps.store.updateExecution.mock.invocationCallOrder[1]).toBeLessThan(
+      world.deps.stopSession.mock.invocationCallOrder[0],
+    );
+    // The session of the intent, in the runtime of its environment, before
+    // prepare is sent there.
+    expect(world.deps.stopSession.mock.calls).toEqual([
+      [
+        intentSessionIdFor('intent'),
+        {
+          agentRuntimeArn: environment.runtimeArn,
+          qualifier: environment.runtimeEndpoint,
+          capacityProviderArn: null,
+        },
+      ],
+    ]);
+    expect(world.deps.stopSession.mock.invocationCallOrder[0]).toBeLessThan(
+      world.deps.invokeRuntime.mock.invocationCallOrder[0],
+    );
+    expect(world.deps.store.appendEvent.mock.calls[0][0]).toMatchObject({
+      type: 'v2.native.resumed',
+      summary: 'Run resumed by Rhea Resumer',
+    });
+    expect(world.deps.loadPlan).not.toHaveBeenCalled();
+    expect(world.deps.store.putStage).not.toHaveBeenCalled();
+    expect(world.deps.openPr).not.toHaveBeenCalled();
+  });
+
+  // Start names the durable execution of a launch in the event, and the loop
+  // claims that launch alone. An event from before Start did so names none.
+  it.each([
+    ['the name of the event', 'intent-intent-0123456789abcdef', 'intent-intent-0123456789abcdef'],
+    [
+      'another name of another event',
+      'intent-intent-fedcba9876543210',
+      'intent-intent-fedcba9876543210',
+    ],
+    ['no launch for an event without one', undefined, null],
+    ['no launch for a name that is nothing', null, null],
+    ['no launch for a name that is no string', { name: 'intent-intent-0123456789abcdef' }, null],
+  ])('hands the loop %s as its launch', async (_name, durableExecutionName, launch) => {
+    const world = setup();
+    world.deps.invokeRuntime.mockResolvedValue({
+      ok: false,
+      reason: 'native_storage_unavailable',
+    });
+
+    await world.run(durableExecutionName === undefined ? {} : { durableExecutionName });
+
+    const [[claim]] = world.deps.store.updateExecution.mock.calls;
+    expect(claim).toMatchObject({ executionId: 'intent', fromStatus: 'CREATED' });
+    expect(claim.orchestratorRunId).toMatch(/^run-/);
+    expect(claim.ifDurableExecutionName ?? null).toBe(launch);
+    expect(Object.hasOwn(claim, 'ifDurableExecutionName')).toBe(launch !== null);
+  });
+
+  it('writes and runs nothing for a launch that the store does not let the loop claim', async () => {
+    const world = setup({ orchestratorRunId: 'run-failed' });
+    world.deps.store.updateExecution.mockRejectedValue(
+      Object.assign(new Error('The conditional request failed'), {
+        name: 'ConditionalCheckFailedException',
+      }),
+    );
+
+    await expect(world.run({ durableExecutionName: 'intent-intent-launch-1' })).resolves.toEqual({
+      ok: false,
+      reason: 'retired',
+      intentId: 'intent',
+    });
+
+    expect(world.steps).toEqual(['load-meta', 'native-claim']);
+    expect(world.deps.store.updateExecution).toHaveBeenCalledOnce();
+    expect(world.deps.store.appendEvent).not.toHaveBeenCalled();
+    expect(world.deps.broadcast).not.toHaveBeenCalled();
+    expect(world.deps.stopSession).not.toHaveBeenCalled();
+    expect(world.deps.invokeRuntime).not.toHaveBeenCalled();
+    expect(world.ctx.createCallback).not.toHaveBeenCalled();
+  });
+
+  it('stops no session for a first start', async () => {
+    const world = setup();
+    world.deps.invokeRuntime.mockResolvedValue({
+      ok: false,
+      reason: 'native_storage_unavailable',
+    });
+    await world.run();
+    expect(world.deps.stopSession).not.toHaveBeenCalled();
+    expect(world.deps.store.appendEvent.mock.calls.map(([event]) => event.type)).not.toContain(
+      'v2.native.resumed',
+    );
   });
 
   it('leaves a platform execution on the stage engine', async () => {

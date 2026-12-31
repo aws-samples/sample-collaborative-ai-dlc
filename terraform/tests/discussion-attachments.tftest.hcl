@@ -270,9 +270,9 @@ run "removed_member_notification_records" {
 run "notification_writer_takes_requests_from_the_bus" {
   command = plan
   module { source = "./modules/api/lambda" }
-  # The role of the Notification Settings service names the two Slack secrets,
-  # which exist only after an apply: the run reads that role, so it gives them
-  # an ARN for the plan.
+  # The role of the Notification Settings service names the Slack and Teams
+  # secrets, which exist only after an apply: the run reads that role, so it
+  # gives them an ARN for the plan.
   override_resource {
     target          = aws_secretsmanager_secret.slack_app
     override_during = plan
@@ -285,6 +285,13 @@ run "notification_writer_takes_requests_from_the_bus" {
     override_during = plan
     values = {
       arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test"
+    }
+  }
+  override_resource {
+    target          = aws_secretsmanager_secret.teams_app
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:teams-app-test"
     }
   }
   override_module {
@@ -491,7 +498,29 @@ run "gate_notices_reach_the_intents_function" {
       aws_cloudwatch_event_target.gate_notifications,
       aws_lambda_permission.gate_notifications,
       aws_sqs_queue_policy.intents_attachment_events_dlq,
+      aws_cloudwatch_metric_alarm.intents_dead_letters,
     ]
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.intents_dead_letters.namespace == "AWS/SQS" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.metric_name == "ApproximateNumberOfMessagesVisible" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.dimensions.QueueName == aws_sqs_queue.intents_attachment_events_dlq.name &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.statistic == "Maximum" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.period == 300 &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.evaluation_periods == 1 &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.comparison_operator == "GreaterThanThreshold" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.threshold == 0 &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.treat_missing_data == "notBreaching"
+    )
+    error_message = "Any message in the intents dead-letter queue (a gate notice, an attachment event or a failed scheduled run) must raise an alarm within five minutes: nothing else reads that queue."
+  }
+  assert {
+    condition = (
+      length(coalesce(aws_cloudwatch_metric_alarm.intents_dead_letters.alarm_actions, [])) == 0 &&
+      length(coalesce(aws_cloudwatch_metric_alarm.intents_dead_letters.ok_actions, [])) == 0
+    )
+    error_message = "Without alarm_actions, the intents dead-letter alarm notifies no one, like every alarm of the platform."
   }
   assert {
     condition = (
@@ -560,6 +589,24 @@ run "gate_notices_reach_the_intents_function" {
   }
 }
 
+run "intents_dead_letter_alarm_notifies_configured_actions" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    alarm_actions = ["arn:aws:sns:us-east-1:123456789012:ops-alerts"]
+  }
+  plan_options {
+    target = [aws_cloudwatch_metric_alarm.intents_dead_letters]
+  }
+  assert {
+    condition = (
+      tolist(aws_cloudwatch_metric_alarm.intents_dead_letters.alarm_actions) == tolist(["arn:aws:sns:us-east-1:123456789012:ops-alerts"]) &&
+      tolist(aws_cloudwatch_metric_alarm.intents_dead_letters.ok_actions) == tolist(["arn:aws:sns:us-east-1:123456789012:ops-alerts"])
+    )
+    error_message = "The intents dead-letter alarm must notify the configured actions when it fires and when it recovers, like every alarm of the platform."
+  }
+}
+
 run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
   command = plan
   module { source = "./modules/api/lambda" }
@@ -573,6 +620,11 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
     override_during = plan
     values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test" }
   }
+  override_resource {
+    target          = aws_secretsmanager_secret.teams_app
+    override_during = plan
+    values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:teams-app-test" }
+  }
   variables {
     connections_table_arn   = "arn:aws:dynamodb:us-east-1:123456789012:table/connections"
     websocket_execution_arn = "arn:aws:execute-api:us-east-1:123456789012:ws123"
@@ -583,6 +635,11 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       lambda_function_arn  = "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery"
       lambda_function_name = "notification-delivery"
     }
+  }
+  override_resource {
+    target          = aws_sqs_queue.notification_delivery_dlq
+    override_during = plan
+    values          = { arn = "arn:aws:sqs:us-east-1:123456789012:test-notification-delivery-dlq-test" }
   }
   plan_options {
     target = [
@@ -625,7 +682,7 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) }
       if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition["ForAllValues:StringEquals"])
     ] == [{ actions = "dynamodb:UpdateItem", partitions = "platform" }]
-    error_message = "Slack may update its platform connection during token refresh, but must not write personal or space settings."
+    error_message = "Slack and Teams may update their platform connection, but must not write personal or space settings."
   }
   assert {
     condition = (
@@ -639,6 +696,13 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       ]))) == "secretsmanager:GetSecretValue,secretsmanager:PutSecretValue"
     )
     error_message = "Slack delivery may read app credentials and rotate the bot token, but must not change app credentials."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), aws_secretsmanager_secret.teams_app.arn)
+    ])) == "secretsmanager:GetSecretValue"
+    error_message = "Teams delivery may read the bot secret to ask for a token, but must not change the bot credentials."
   }
   assert {
     condition = join(",", flatten([
@@ -662,15 +726,38 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
           var.access_table_arn,
           aws_secretsmanager_secret.slack_app.arn,
           aws_secretsmanager_secret.slack_tokens.arn,
+          aws_secretsmanager_secret.teams_app.arn,
           var.notification_store_table_arn,
           var.notification_settings_table_arn,
           local.notification_vapid_private_key_arn,
           "${var.connections_table_arn}/index/DocumentIdIndex",
           "${var.websocket_execution_arn}/*",
+          aws_sqs_queue.notification_delivery_dlq.arn,
         ], resource)
       ])
     ])
-    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the private key of browser push, the channel index of the connections and the WebSocket API."
+    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the private key of browser push, the channel index of the connections, the WebSocket API and its dead-letter queue."
+  }
+  assert {
+    condition = (
+      join(",", flatten([
+        for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+        if contains(flatten([statement.Resource]), aws_sqs_queue.notification_delivery_dlq.arn)
+      ])) == "sqs:SendMessage" &&
+      aws_lambda_event_source_mapping.notification_delivery.destination_config[0].on_failure[0].destination_arn == aws_sqs_queue.notification_delivery_dlq.arn
+    )
+    error_message = "A batch the delivery function gives up must be described in its dead-letter queue, which the role may only send to."
+  }
+  assert {
+    condition = (
+      aws_sqs_queue.notification_delivery_dlq.sqs_managed_sse_enabled == true &&
+      aws_sqs_queue.notification_delivery_dlq.kms_master_key_id == null
+    )
+    error_message = "Like the other dead-letter queues, the queue of the delivery function is encrypted with the key of SQS: its messages hold no notification."
+  }
+  assert {
+    condition     = aws_sqs_queue.notification_delivery_dlq.message_retention_seconds == 4 * 24 * 3600
+    error_message = "The dead-letter queue of the delivery function keeps a message for 4 days: it cannot be replayed after the 24 hours of the stream."
   }
   assert {
     condition = join(",", flatten([
@@ -690,6 +777,18 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
   }
   assert {
     condition = (
+      length(aws_lambda_event_source_mapping.notification_delivery.filter_criteria[0].filter) == 2 &&
+      alltrue([
+        for pattern in jsondecode(file("./modules/api/lambda/notification-delivery-stream-filters.json")) :
+        contains([
+          for filter in aws_lambda_event_source_mapping.notification_delivery.filter_criteria[0].filter : jsondecode(filter.pattern)
+        ], pattern)
+      ])
+    )
+    error_message = "The stream must reach the delivery function through the filters of notification-delivery-stream-filters.json, which lambda/notification-delivery/test/stream-filter.test.js checks against the records of the store."
+  }
+  assert {
+    condition = (
       aws_lambda_event_source_mapping.notification_delivery.maximum_retry_attempts >= 0 &&
       aws_lambda_event_source_mapping.notification_delivery.maximum_retry_attempts <= 5 &&
       aws_lambda_event_source_mapping.notification_delivery.maximum_record_age_in_seconds > 0 &&
@@ -703,6 +802,7 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       local.notification_delivery_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name &&
       local.notification_delivery_environment.SLACK_APP_SECRET_ARN == aws_secretsmanager_secret.slack_app.arn &&
       local.notification_delivery_environment.SLACK_TOKEN_SECRET_ARN == aws_secretsmanager_secret.slack_tokens.arn &&
+      local.notification_delivery_environment.TEAMS_APP_SECRET_ARN == aws_secretsmanager_secret.teams_app.arn &&
       local.notification_delivery_environment.PLATFORM_URL == var.application_url &&
       local.notification_delivery_environment.ACCESS_TABLE == var.access_table_name &&
       local.notification_delivery_environment.CONNECTIONS_TABLE == var.connections_table_name &&
@@ -710,6 +810,162 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       local.notification_delivery_environment.NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER == "/test/test/notifications/web-push/vapid-private-key"
     )
     error_message = "The delivery function must know the notification store table, the notification settings table, the connections table, the WebSocket endpoint and the parameter of the private key of browser push."
+  }
+}
+
+run "lost_notifications_raise_alarms" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  override_module {
+    target = module.notification_delivery_lambda
+    outputs = {
+      lambda_function_arn              = "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery"
+      lambda_function_name             = "notification-delivery"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/notification-delivery"
+    }
+  }
+  override_module {
+    target = module.intents_lambda
+    outputs = {
+      lambda_function_name             = "intents"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/intents"
+    }
+  }
+  override_module {
+    target = module.v2_orchestrator_lambda
+    outputs = {
+      lambda_function_name             = "v2-orchestrator"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/v2-orchestrator"
+    }
+  }
+  plan_options {
+    target = [
+      aws_cloudwatch_log_metric_filter.notification_log,
+      aws_cloudwatch_metric_alarm.notification_log,
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+      aws_cloudwatch_metric_alarm.notification_delivery_errors,
+    ]
+  }
+  assert {
+    condition = {
+      for key, filter in aws_cloudwatch_log_metric_filter.notification_log :
+      key => { log_group = filter.log_group_name, pattern = filter.pattern }
+      } == {
+      delivery-failed                     = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryFailed\" }" }
+      delivery-not-recorded               = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryNotRecorded\" }" }
+      slack-failed                        = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackFailed\" }" }
+      slack-connection-failed             = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackConnectionFailed\" }" }
+      gate-notice-not-published           = { log_group = "/aws/lambda/v2-orchestrator", pattern = "{ $.event = \"GatePendingNoticeNotPublished\" }" }
+      gate-notifications-failed           = { log_group = "/aws/lambda/intents", pattern = "{ $.event = \"GateNotificationsFailed\" && $.rejected IS TRUE }" }
+      gate-notice-rejected                = { log_group = "/aws/lambda/intents", pattern = "{ $.event = \"GateNotificationNoticeRejected\" }" }
+      discussion-publish-failed           = { log_group = "/aws/lambda/discussions", pattern = "{ $.event = \"DiscussionNotificationPublishFailed\" && $.dropped IS TRUE }" }
+      discussion-redaction-publish-failed = { log_group = "/aws/lambda/discussions", pattern = "{ $.event = \"DiscussionNotificationPublishFailed\" && $.dropped IS FALSE }" }
+    }
+    error_message = "Each log line of a notification that may be lost or sent twice must be counted in the log group of the function that writes it; a gate request or a discussion request only when it is given up (rejected or dropped), and the requests of a redaction (dropped: false) apart, since they are tried again."
+  }
+  assert {
+    condition = alltrue([
+      for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
+      alarm.metric_name == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].name &&
+      alarm.namespace == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].namespace &&
+      alarm.threshold == 1 &&
+      alarm.comparison_operator == "GreaterThanOrEqualToThreshold" &&
+      alarm.treat_missing_data == "notBreaching"
+    ])
+    error_message = "A log line of a lost notification must raise its alarm."
+  }
+  assert {
+    condition = {
+      for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
+      key => "${alarm.datapoints_to_alarm} of ${alarm.evaluation_periods}" if alarm.evaluation_periods != 1 || alarm.datapoints_to_alarm != 1
+    } == { delivery-failed = "2 of 3", discussion-redaction-publish-failed = "2 of 9" }
+    error_message = "A failed delivery and the requests of a redaction are tried again, so only failures that go on raise their alarms (the window of the redaction alarm holds two retries of the recovery pass); every other log line raises its alarm at once."
+  }
+  assert {
+    condition = length(distinct([
+      for filter in aws_cloudwatch_log_metric_filter.notification_log : "${filter.log_group_name} ${filter.name}"
+    ])) == length(aws_cloudwatch_log_metric_filter.notification_log)
+    error_message = "Two filters of the same log group must not share a name: the second would replace the first, and its alarm would stay quiet."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.namespace == "AWS/SQS" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.metric_name == "NumberOfMessagesSent" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.statistic == "Sum" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.dimensions.QueueName == aws_sqs_queue.notification_delivery_dlq.name &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.comparison_operator == "GreaterThanThreshold" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.threshold == 0
+    )
+    error_message = "Each batch the delivery function gives up must raise the dead-letter alarm, which clears by itself."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age.metric_name == "IteratorAge" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age.dimensions.FunctionName == "notification-delivery" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age.threshold < local.notification_delivery_record_age_seconds * 1000 &&
+      aws_cloudwatch_metric_alarm.notification_delivery_errors.metric_name == "Errors" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_errors.dimensions.FunctionName == "notification-delivery"
+    )
+    error_message = "The delivery function must raise an alarm when it falls behind the stream before its records are left out, and when a batch fails."
+  }
+  assert {
+    condition = alltrue([
+      for alarm in concat(values(aws_cloudwatch_metric_alarm.notification_log), [
+        aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+        aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+        aws_cloudwatch_metric_alarm.notification_delivery_errors,
+      ]) : length(coalesce(alarm.alarm_actions, [])) == 0 && length(coalesce(alarm.ok_actions, [])) == 0
+    ])
+    error_message = "Without alarm_actions, the notification alarms notify no one, as before the setting existed."
+  }
+}
+
+run "notification_alarms_notify_configured_actions" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    alarm_actions = ["arn:aws:sns:us-east-1:123456789012:ops-alerts"]
+  }
+  override_module {
+    target = module.notification_delivery_lambda
+    outputs = {
+      lambda_function_arn              = "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery"
+      lambda_function_name             = "notification-delivery"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/notification-delivery"
+    }
+  }
+  override_module {
+    target = module.intents_lambda
+    outputs = {
+      lambda_function_name             = "intents"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/intents"
+    }
+  }
+  override_module {
+    target = module.v2_orchestrator_lambda
+    outputs = {
+      lambda_function_name             = "v2-orchestrator"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/v2-orchestrator"
+    }
+  }
+  plan_options {
+    target = [
+      aws_cloudwatch_metric_alarm.notification_log,
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+      aws_cloudwatch_metric_alarm.notification_delivery_errors,
+    ]
+  }
+  assert {
+    condition = length(aws_cloudwatch_metric_alarm.notification_log) == 9 && alltrue([
+      for alarm in concat(values(aws_cloudwatch_metric_alarm.notification_log), [
+        aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+        aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+        aws_cloudwatch_metric_alarm.notification_delivery_errors,
+      ]) : tolist(alarm.alarm_actions) == var.alarm_actions && tolist(alarm.ok_actions) == var.alarm_actions
+    ])
+    error_message = "Every notification alarm must notify the configured actions when it fires and when it recovers."
   }
 }
 
@@ -789,6 +1045,13 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test"
     }
   }
+  override_resource {
+    target          = aws_secretsmanager_secret.teams_app
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:teams-app-test"
+    }
+  }
   override_module {
     target = module.notification_settings_lambda
     outputs = {
@@ -836,10 +1099,11 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
           local.notification_vapid_private_key_arn,
           aws_secretsmanager_secret.slack_app.arn,
           aws_secretsmanager_secret.slack_tokens.arn,
+          aws_secretsmanager_secret.teams_app.arn,
         ], resource)
       ])
     ])
-    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings and membership tables, the private key of browser push and the two Slack secrets."
+    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings and membership tables, the private key of browser push, the two Slack secrets and the Teams secret."
   }
   assert {
     condition = alltrue([
@@ -848,6 +1112,22 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       if contains(flatten([statement.Resource]), aws_secretsmanager_secret.slack_app.arn)
     ])
     error_message = "Slack secrets allow reading and writing versions, not listing or deleting secrets."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
+      toset(statement.Action) == toset(["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"])
+      if contains(flatten([statement.Resource]), aws_secretsmanager_secret.teams_app.arn)
+    ])
+    error_message = "The Teams secret allows reading and writing versions, not listing or deleting secrets."
+  }
+  assert {
+    condition     = local.notification_settings_environment.TEAMS_APP_SECRET_ARN == aws_secretsmanager_secret.teams_app.arn
+    error_message = "Teams must use its dedicated secret."
+  }
+  assert {
+    condition     = local.notification_settings_environment.TEAMS_ACCOUNT_REDIRECT_URI == "${var.application_url}/teams/account/callback"
+    error_message = "Linking a Microsoft account must return to the account callback page of the platform."
   }
   assert {
     condition = (

@@ -25,14 +25,14 @@ const loadHandler = async () => {
   return (await import('../index.js')).handler;
 };
 
-const makeEvent = (path, { authenticated = true, instance } = {}) => ({
+const makeEvent = (path, { authenticated = true, instance, pagination } = {}) => ({
   httpMethod: 'GET',
   path,
   headers: { origin: 'https://app.example.com' },
   requestContext: {
     authorizer: { claims: authenticated ? { sub: 'member-user' } : {} },
   },
-  queryStringParameters: instance ? { instance } : null,
+  queryStringParameters: instance || pagination ? { instance, pagination } : null,
   body: null,
 });
 
@@ -99,6 +99,67 @@ describe('GET /github/app/*', () => {
     expect(JSON.parse(res.body).code).toBe('APP_NOT_CONFIGURED');
   });
 
+  it.each([undefined, 'git.example.org:8443'])(
+    'opts into resumable App discovery on %s using only metadata-read tokens',
+    async (instance) => {
+      stubApp();
+      const privateHost = 'git.example.org:8443';
+      vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [privateHost]: 'ghes-key' }));
+      secretsMock.on(GetSecretValueCommand, { SecretId: 'ghes-key' }).resolves({
+        SecretString: JSON.stringify({ app_id: '123', private_key: TEST_PEM }),
+      });
+      globalThis.fetch = vi.fn(async (url, init = {}) => {
+        expect(new URL(url).origin).toBe(
+          instance ? `https://${instance}` : 'https://api.github.com',
+        );
+        if (instance) expect(new URL(url).pathname).toMatch(/^\/api\/v3\//);
+        if (url.includes('/app/installations?'))
+          return { ok: true, json: async () => [{ id: 11 }, { id: 22 }] };
+        if (url.includes('/access_tokens')) {
+          expect(JSON.parse(init.body)).toEqual({ permissions: { metadata: 'read' } });
+          return { ok: true, json: async () => ({ token: 'metadata-only' }) };
+        }
+        return { ok: true, json: async () => ({ repositories: [ghRepo(1, 'org/repo')] }) };
+      });
+      const handler = await loadHandler();
+      const event = {
+        ...makeEvent('/github/app/repos'),
+        queryStringParameters: { pagination: 'cursor', instance },
+      };
+      const first = await handler(event);
+      expect(first.statusCode).toBe(200);
+      expect(JSON.parse(first.body)).toMatchObject({
+        repos: [{ fullName: instance ? `github:${instance}/org/repo` : 'org/repo' }],
+        nextCursor: expect.any(String),
+      });
+      expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+      const second = await handler({
+        ...event,
+        queryStringParameters: {
+          ...event.queryStringParameters,
+          cursor: JSON.parse(first.body).nextCursor,
+        },
+      });
+      expect(JSON.parse(second.body).nextCursor).toBeNull();
+      const calls = globalThis.fetch.mock.calls.length;
+      const wrongHost = await handler({
+        ...event,
+        queryStringParameters: {
+          ...event.queryStringParameters,
+          instance: instance ? undefined : privateHost,
+          cursor: JSON.parse(first.body).nextCursor,
+        },
+      });
+      expect(wrongHost.statusCode).toBe(400);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(calls);
+      const invalid = await handler({
+        ...event,
+        queryStringParameters: { ...event.queryStringParameters, cursor: 'invalid' },
+      });
+      expect(invalid.statusCode).toBe(400);
+    },
+  );
+
   it('lists deduplicated repos across every installation via read tokens', async () => {
     stubApp({ appId: '123' });
     globalThis.fetch = vi.fn(async (url, init = {}) => {
@@ -146,67 +207,82 @@ describe('GET /github/app/*', () => {
     expect(repos.map((repo) => repo.fullName)).toEqual(['acme/api', 'acme/web', 'globex/api']);
   });
 
-  it('discovers App-only GHES without a public App or an OAuth connection', async () => {
-    const instance = 'git.example.org:8443';
-    vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [instance]: 'ghes-key' }));
-    stubApp({ appId: null });
-    secretsMock.on(GetSecretValueCommand, { SecretId: 'ghes-key' }).resolves({
-      SecretString: JSON.stringify({ app_id: '123', private_key: TEST_PEM }),
-    });
-    globalThis.fetch = vi.fn(async (url, options) => {
-      expect(url).toMatch(/^https:\/\/git\.example\.org:8443\/api\/v3\//);
-      expect(options.redirect).toBe('manual');
-      if (url.includes('/app/installations?')) {
-        return { ok: true, json: async () => [{ id: 11, account: { login: 'acme' } }] };
-      }
-      if (url.endsWith('/access_tokens')) {
-        expect(JSON.parse(options.body)).toEqual({ permissions: { metadata: 'read' } });
-        return { ok: true, json: async () => ({ token: 'private-read' }) };
-      }
-      expect(options.headers.Authorization).toBe('Bearer private-read');
-      return { ok: true, json: async () => ({ repositories: [ghRepo(1, 'acme/api')] }) };
-    });
-    const handler = await loadHandler();
-    const status = await handler(makeEvent('/github/app/status'));
-    expect(JSON.parse(status.body)).toEqual({ configured: false, instances: { [instance]: true } });
-    expect(status.body).not.toContain('private_key');
-    expect(status.body).not.toContain('123');
-    const personalStatus = await handler(makeEvent('/github/status', { instance }));
-    expect(JSON.parse(personalStatus.body)).toMatchObject({ configured: false, connected: false });
-    const repos = await handler(makeEvent('/github/app/repos', { instance }));
-    expect(repos.statusCode).toBe(200);
-    expect(JSON.parse(repos.body).map(({ fullName }) => fullName)).toEqual([
-      `github:${instance}/acme/api`,
-    ]);
-    expect((await handler(makeEvent('/github/app/repos'))).statusCode).toBe(409);
-  });
+  it.each([undefined, 'cursor'])(
+    'discovers App-only GHES without a public App or an OAuth connection (%s)',
+    async (pagination) => {
+      const instance = 'git.example.org:8443';
+      vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [instance]: 'ghes-key' }));
+      stubApp({ appId: null });
+      secretsMock.on(GetSecretValueCommand, { SecretId: 'ghes-key' }).resolves({
+        SecretString: JSON.stringify({ app_id: '123', private_key: TEST_PEM }),
+      });
+      globalThis.fetch = vi.fn(async (url, options) => {
+        expect(url).toMatch(/^https:\/\/git\.example\.org:8443\/api\/v3\//);
+        expect(options.redirect).toBe('manual');
+        if (url.includes('/app/installations?')) {
+          return { ok: true, json: async () => [{ id: 11, account: { login: 'acme' } }] };
+        }
+        if (url.endsWith('/access_tokens')) {
+          expect(JSON.parse(options.body)).toEqual({ permissions: { metadata: 'read' } });
+          return { ok: true, json: async () => ({ token: 'private-read' }) };
+        }
+        expect(options.headers.Authorization).toBe('Bearer private-read');
+        return { ok: true, json: async () => ({ repositories: [ghRepo(1, 'acme/api')] }) };
+      });
+      const handler = await loadHandler();
+      const status = await handler(makeEvent('/github/app/status'));
+      expect(JSON.parse(status.body)).toEqual({
+        configured: false,
+        instances: { [instance]: true },
+      });
+      expect(status.body).not.toContain('private_key');
+      expect(status.body).not.toContain('123');
+      const personalStatus = await handler(makeEvent('/github/status', { instance }));
+      expect(JSON.parse(personalStatus.body)).toMatchObject({
+        configured: false,
+        connected: false,
+      });
+      const repos = await handler(makeEvent('/github/app/repos', { instance, pagination }));
+      expect(repos.statusCode).toBe(200);
+      const data = JSON.parse(repos.body);
+      expect((pagination ? data.repos : data).map(({ fullName }) => fullName)).toEqual([
+        `github:${instance}/acme/api`,
+      ]);
+      expect((await handler(makeEvent('/github/app/repos'))).statusCode).toBe(409);
+    },
+  );
 
-  it('refuses unknown hosts and unauthenticated users before accessing App secrets', async () => {
-    const instance = 'git.example.org';
-    vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [instance]: 'ghes-key' }));
-    const handler = await loadHandler();
-    expect(
-      (
-        await handler(
-          makeEvent('/github/app/repos', {
-            instance,
-            authenticated: false,
-          }),
-        )
-      ).statusCode,
-    ).toBe(401);
-    expect(
-      (
-        await handler(
-          makeEvent('/github/app/repos', {
-            instance: 'unknown.example.org',
-          }),
-        )
-      ).statusCode,
-    ).toBe(400);
-    expect(secretsMock.commandCalls(GetSecretValueCommand)).toHaveLength(0);
-    expect(ssmMock.commandCalls(GetParameterCommand)).toHaveLength(0);
-  });
+  it.each([undefined, 'cursor'])(
+    'refuses unknown hosts and unauthenticated users before accessing App secrets (%s)',
+    async (pagination) => {
+      const instance = 'git.example.org';
+      vi.stubEnv('GITHUB_INSTANCE_APP_SECRETS', JSON.stringify({ [instance]: 'ghes-key' }));
+      const handler = await loadHandler();
+      expect(
+        (
+          await handler(
+            makeEvent('/github/app/repos', {
+              instance,
+              pagination,
+              authenticated: false,
+            }),
+          )
+        ).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await handler(
+            makeEvent('/github/app/repos', {
+              instance: 'unknown.example.org',
+              pagination,
+            }),
+          )
+        ).statusCode,
+      ).toBe(400);
+      expect(secretsMock.commandCalls(GetSecretValueCommand)).toHaveLength(0);
+      expect(ssmMock.commandCalls(GetParameterCommand)).toHaveLength(0);
+    },
+  );
 
   it('does not fall back to the public App when a GHES key is missing or malformed', async () => {
     const instance = 'git.example.org';

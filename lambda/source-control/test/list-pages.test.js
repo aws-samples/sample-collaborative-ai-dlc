@@ -1,6 +1,7 @@
 // One provider page per request on the IAM-only operate path that the
-// trackers comments route and the base branch picker reach. Only repository
-// and credential reads and the HTTP transport are stubbed.
+// trackers comments route and the base branch picker reach, and the single
+// branch lookup intent creation makes on the same path. Only repository and
+// credential reads and the HTTP transport are stubbed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 
@@ -152,5 +153,61 @@ describe('source-control list pages', () => {
       ok: false,
     });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('source-control branch lookup', () => {
+  beforeEach(() => {
+    vi.spyOn(DynamoDBDocumentClient.prototype, 'send').mockResolvedValue({
+      Item: {
+        projectId: 'project',
+        provider: 'github',
+        repo: 'owner/api',
+        authType: 'github-oauth',
+        status: 'active',
+      },
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('answers the head of an existing branch and null for one that is not there', async () => {
+    const lookups = [];
+    vi.stubGlobal('fetch', async (url) => {
+      const { pathname } = new URL(url);
+      lookups.push(pathname);
+      return pathname.endsWith('/git/ref/heads/aidlc%2Fleft-behind')
+        ? new Response(JSON.stringify({ object: { sha: 'old-head' } }), { status: 200 })
+        : new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+    });
+
+    const existing = await handler(operate('branch-head', { branch: 'aidlc/left-behind' }));
+    const missing = await handler(operate('branch-head', { branch: 'aidlc/brand-new' }));
+
+    expect(existing).toMatchObject({ ok: true, result: 'old-head' });
+    expect(missing).toMatchObject({ ok: true, result: null });
+    expect(lookups).toEqual([
+      '/repos/owner/api/git/ref/heads/aidlc%2Fleft-behind',
+      '/repos/owner/api/git/ref/heads/aidlc%2Fbrand-new',
+    ]);
+  });
+
+  it('answers null for a repository without commits and fails for one it cannot read', async () => {
+    let status = 409;
+    vi.stubGlobal(
+      'fetch',
+      async () => new Response(JSON.stringify({ message: 'Git Repository is empty.' }), { status }),
+    );
+
+    expect(await handler(operate('branch-head', { branch: 'aidlc/first' }))).toMatchObject({
+      ok: true,
+      result: null,
+    });
+    status = 500;
+    expect(await handler(operate('branch-head', { branch: 'aidlc/first' }))).toMatchObject({
+      ok: false,
+    });
   });
 });

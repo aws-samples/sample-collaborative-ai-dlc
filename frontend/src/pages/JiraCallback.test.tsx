@@ -12,6 +12,13 @@ vi.mock('react-router', async (importOriginal) => ({
 vi.mock('@/services/trackers', () => ({
   trackersService: { finalizeJiraConnection: vi.fn() },
 }));
+// The exchange is sent as the person who is signed in.
+vi.mock('@/services/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/auth')>()),
+  authService: {
+    resolveSession: async () => ({ session: { idToken: 'session-token' }, expired: false }),
+  },
+}));
 const returnPath = '/space/project-1/settings?tab=trackers&addJiraProject=1';
 
 beforeEach(() => {
@@ -29,7 +36,10 @@ afterEach(() => {
 });
 
 async function showCallback(response: unknown) {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: async () => response }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation(async () => Response.json(response)),
+  );
   await act(async () => {
     render(
       <MemoryRouter initialEntries={['/trackers/callback/jira-cloud?code=example&state=example']}>

@@ -2862,12 +2862,15 @@ resource "aws_api_gateway_integration" "github_auth_get" {
   uri                     = var.github_lambda_invoke_arn
 }
 
-# GET /github/callback (no auth - OAuth redirect)
+# GET /github/callback (authenticated). GitHub redirects the browser to the
+# application's callback page, which calls this route with the session of
+# whoever is signed in; the handler compares that caller with the signed state.
 resource "aws_api_gateway_method" "github_callback_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.github_callback.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 
 resource "aws_api_gateway_integration" "github_callback_get" {
@@ -3195,12 +3198,14 @@ resource "aws_api_gateway_integration" "bitbucket_auth_get" {
   uri                     = var.bitbucket_lambda_invoke_arn
 }
 
-# GET /bitbucket/callback (no auth - OAuth redirect)
+# GET /bitbucket/callback (authenticated, called by the application's
+# callback page; see GET /github/callback)
 resource "aws_api_gateway_method" "bitbucket_callback_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.bitbucket_callback.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 
 resource "aws_api_gateway_integration" "bitbucket_callback_get" {
@@ -3640,12 +3645,14 @@ resource "aws_api_gateway_integration" "gitlab_auth_get" {
   uri                     = var.gitlab_lambda_invoke_arn
 }
 
-# GET /gitlab/callback (no auth - OAuth redirect)
+# GET /gitlab/callback (authenticated, called by the application's callback
+# page; see GET /github/callback)
 resource "aws_api_gateway_method" "gitlab_callback_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.gitlab_callback.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 
 resource "aws_api_gateway_integration" "gitlab_callback_get" {
@@ -3958,15 +3965,17 @@ module "cors_trackers_auth_provider" {
   resource_id = aws_api_gateway_resource.trackers_auth_provider.id
 }
 
-# GET /trackers/callback/{provider} — no auth (the OAuth provider redirects
-# the user's browser here without a Cognito JWT). The handler validates the
-# HMAC-signed `state` parameter to bind the callback to the user who started
-# the flow.
+# GET /trackers/callback/{provider} — authenticated. The OAuth provider
+# redirects the browser to the application's callback page, which calls this
+# route with the session of whoever is signed in. The handler validates the
+# HMAC-signed `state` parameter and stores the grant only when the caller is
+# the user who started the flow.
 resource "aws_api_gateway_method" "trackers_callback_provider_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.trackers_callback_provider.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
   request_parameters = {
     "method.request.path.provider" = true
   }
@@ -4553,6 +4562,19 @@ resource "aws_api_gateway_resource" "slack_notification_action" {
   path_part   = each.key
 }
 
+resource "aws_api_gateway_resource" "teams_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_settings.id
+  path_part   = "teams"
+}
+
+resource "aws_api_gateway_resource" "teams_notification_action" {
+  for_each    = toset(["app", "check"])
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.teams_notification_settings.id
+  path_part   = each.key
+}
+
 resource "aws_api_gateway_resource" "admin_notification_web_push" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.admin_notification_settings.id
@@ -4590,6 +4612,19 @@ resource "aws_api_gateway_resource" "slack_account_action" {
   path_part   = each.key
 }
 
+resource "aws_api_gateway_resource" "teams_account_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notification_settings.id
+  path_part   = "teams"
+}
+
+resource "aws_api_gateway_resource" "teams_account_action" {
+  for_each    = toset(["authorize", "callback"])
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.teams_account_settings.id
+  path_part   = each.key
+}
+
 resource "aws_api_gateway_resource" "space_notification_settings" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.project.id
@@ -4607,7 +4642,11 @@ locals {
     space         = aws_api_gateway_resource.space_notification_settings.id
     slack_account = aws_api_gateway_resource.slack_account_settings.id
     slack         = aws_api_gateway_resource.slack_notification_settings.id
+    teams         = aws_api_gateway_resource.teams_notification_settings.id
+    teams_account = aws_api_gateway_resource.teams_account_settings.id
     }, { for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => resource.id },
+    { for action, resource in aws_api_gateway_resource.teams_notification_action : "teams_${action}" => resource.id },
+    { for action, resource in aws_api_gateway_resource.teams_account_action : "teams_account_${action}" => resource.id },
   { for action, resource in aws_api_gateway_resource.slack_account_action : "slack_account_${action}" => resource.id })
   notification_settings_methods = {
     user          = ["GET", "PUT"]
@@ -4634,7 +4673,23 @@ locals {
       method   = "POST"
     }
   })
-  notification_settings_routes = merge(local.notification_settings_slack_routes, [
+  notification_settings_teams_routes = merge({
+    teams_get            = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "GET" }
+    teams_delete         = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "DELETE" }
+    teams_account_get    = { resource = aws_api_gateway_resource.teams_account_settings.id, method = "GET" }
+    teams_account_delete = { resource = aws_api_gateway_resource.teams_account_settings.id, method = "DELETE" }
+    }, {
+    for action, resource in aws_api_gateway_resource.teams_notification_action : "teams_${action}" => {
+      resource = resource.id
+      method   = action == "app" ? "PUT" : "POST"
+    }
+    }, {
+    for action, resource in aws_api_gateway_resource.teams_account_action : "teams_account_${action}" => {
+      resource = resource.id
+      method   = "POST"
+    }
+  })
+  notification_settings_routes = merge(local.notification_settings_slack_routes, local.notification_settings_teams_routes, [
     for name, methods in local.notification_settings_methods : {
       for method in methods : "${name}_${lower(method)}" => {
         resource = local.notification_settings_resources[name]
@@ -5132,8 +5187,9 @@ resource "aws_lambda_permission" "source_control_api_gateway" {
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
 }
 
-# The signed OAuth callback is public. Personal connection and repository
-# routes share the authenticated handler, including query-based repository IDs.
+# The OAuth callback, personal connection and repository routes share the
+# authenticated handler, including query-based repository IDs. The callback is
+# called by the application's callback page (see GET /github/callback).
 resource "aws_api_gateway_resource" "azure_devops" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.api.id
@@ -5149,8 +5205,8 @@ resource "aws_api_gateway_method" "azure_devops_callback" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.azure_devops_callback.id
   http_method   = "GET"
-  authorization = "NONE"
-
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 resource "aws_api_gateway_integration" "azure_devops_callback" {
   rest_api_id             = aws_api_gateway_rest_api.main.id
@@ -5165,7 +5221,8 @@ resource "aws_api_gateway_method" "azure_devops_callback_post" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.azure_devops_callback.id
   http_method   = "POST"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 resource "aws_api_gateway_integration" "azure_devops_callback_post" {
   rest_api_id             = aws_api_gateway_rest_api.main.id

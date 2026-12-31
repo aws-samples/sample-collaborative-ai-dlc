@@ -224,22 +224,16 @@ describe('ws-connection handler', () => {
       expect(res.statusCode).toBe(403);
     });
 
-    it('allows and logs (without tokenExp) when DOC_TOKEN_ENFORCE=false', async () => {
+    // The DOC_TOKEN_ENFORCE switch that let a connection in without a token
+    // is gone: setting the variable changes nothing.
+    it('rejects a connection without a token even when DOC_TOKEN_ENFORCE=false is set', async () => {
       vi.stubEnv('DOC_TOKEN_ENFORCE', 'false');
-      ddbMock.on(PutItemCommand).resolves({});
 
       const handler = await loadHandler();
-      const res = await handler(
-        makeEvent('$connect', {
-          authorizer: { userId: SUB, userName: 'alice' },
-          queryStringParameters: { documentId: 'doc-42' },
-        }),
-      );
+      const res = await handler(connectEvent({ docToken: null }));
 
-      expect(res).toEqual({ statusCode: 200 });
-      const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item;
-      expect(item.documentId).toEqual({ S: 'doc-42' });
-      expect(item.tokenExp).toBeUndefined();
+      expect(res.statusCode).toBe(403);
+      expect(ddbMock).toHaveReceivedCommandTimes(PutItemCommand, 0);
     });
 
     it('fetches the secret from SSM when REALTIME_DOC_SECRET is unset', async () => {

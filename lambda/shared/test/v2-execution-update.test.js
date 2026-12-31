@@ -406,9 +406,9 @@ describe('the update of an execution row', () => {
       'Sandbox settings can only be captured during the first conditional launch',
     ],
     [
-      'the methodology of a native intent outside of the first launch',
+      'the methodology of a native intent outside of a launch',
       { nativeMethodology: { id: 'aidlc', settings: null } },
-      'The methodology of a native intent can only be captured during the first conditional launch',
+      'The methodology of a native intent can only be captured during a conditional launch',
     ],
     [
       'MCP settings outside of a launch',

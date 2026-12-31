@@ -8,6 +8,9 @@ export interface Branding {
   /** The app's mark: the header icon when there is no wordmark, the Spaces
    * page header and, unless `favicon` is set, the browser tab icon. */
   logo: string;
+  /** The mark for the dark theme. Only the built-in logo has one: a
+   * deployment's own `logo` is shown in both themes. */
+  logoDark?: string;
   /** Header and sign-in wordmark (light theme). Replaces the icon when set. */
   wordmark?: string;
   /** Wordmark for the dark theme. Falls back to `wordmark`. */
@@ -20,7 +23,8 @@ export interface Branding {
   title?: string;
   /** Web app manifest: the name and icons of the installed app. */
   manifest?: string;
-  /** Home-screen icon on iOS: an opaque square PNG of 180 px or more. */
+  /** Home-screen icon on iOS: a square PNG of 180 px or more. iOS puts a
+   * transparent one on a tile of its own, light or dark. */
   appIcon?: string;
 }
 
@@ -39,6 +43,7 @@ export const getBranding = (): Branding => {
   return {
     name: name ?? 'AI-DLC',
     logo: logo ?? '/logo.svg',
+    logoDark: logo ? undefined : '/logo-dark.svg',
     wordmark: setting(env.VITE_BRAND_WORDMARK),
     wordmarkDark: setting(env.VITE_BRAND_WORDMARK_DARK),
     stylesheet: setting(env.VITE_BRAND_STYLESHEET),

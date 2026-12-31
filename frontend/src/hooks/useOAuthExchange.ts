@@ -1,6 +1,7 @@
 import { uiI18n } from '@/lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
+import { api, ApiError } from '@/services/api';
 import type { JiraPendingChoice } from '@/services/trackers';
 
 type Result = {
@@ -11,7 +12,12 @@ type Result = {
   instance?: string;
 };
 
-/** Authorization codes are single use, including when React replays an effect. */
+/**
+ * Sends the code and state of a provider redirect to the API, as the person
+ * who is signed in: the API stores the grant only for the account that started
+ * the authorization. Authorization codes are single use, including when React
+ * replays an effect.
+ */
 export function useOAuthExchange(
   callbackPath: string,
   provider: string,
@@ -23,9 +29,8 @@ export function useOAuthExchange(
   const providerError = params.get('error');
   const [settled, setSettled] = useState<{ url: string; result: Result } | null>(null);
   const request = useRef<{ url: string; promise: Promise<Result> } | null>(null);
-  const endpoint = `${import.meta.env.VITE_API_BASE_URL}${callbackPath}`;
   const query = code && !providerError ? new URLSearchParams({ code, state }).toString() : null;
-  const url = query ? `${endpoint}?${query}` : null;
+  const url = query ? `${callbackPath}?${query}` : null;
   useEffect(() => {
     if (!url || !query) return;
     let active = true;
@@ -33,32 +38,36 @@ export function useOAuthExchange(
       // Long Entra codes exceed the API's query-string limit.
       const response =
         method === 'POST'
-          ? fetch(endpoint, {
-              method: 'POST',
-              body: new URLSearchParams(query),
+          ? api.postForm<Result>(callbackPath, new URLSearchParams(query), {
               referrerPolicy: 'no-referrer',
             })
-          : fetch(url);
-      request.current = { url, promise: response.then((res) => res.json()) };
+          : api.get<Result>(url);
+      request.current = { url, promise: response };
     }
     request.current.promise.then(
       (result) => {
         if (active) setSettled({ url, result: result ?? {} });
       },
-      () => {
-        if (active)
-          setSettled({
-            url,
-            result: {
-              error: uiI18n.t('useOAuthExchange.couldNotConnectToProviderTryAgain', { provider }),
-            },
-          });
+      (error: unknown) => {
+        if (!active) return;
+        // The API's own answer says what went wrong; anything else (no
+        // connection, a response that is not the API's) gets the general text.
+        const reason = error instanceof ApiError ? error.body?.error : undefined;
+        setSettled({
+          url,
+          result: {
+            error:
+              typeof reason === 'string' && reason
+                ? reason
+                : uiI18n.t('useOAuthExchange.couldNotConnectToProviderTryAgain', { provider }),
+          },
+        });
       },
     );
     return () => {
       active = false;
     };
-  }, [url, query, endpoint, method, provider]);
+  }, [url, query, callbackPath, method, provider]);
   if (providerError)
     return {
       error:

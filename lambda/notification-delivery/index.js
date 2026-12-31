@@ -1,8 +1,11 @@
 // lambda/notification-delivery — delivers a new notification on the channels
 // of its recipient. It runs on the stream of the notification store, so it
-// sees every record the writer of the store has written
-// (lambda/shared/notification-ingest.js), whatever produced it. It has no
-// route.
+// sees the records the writer of the store has written
+// (lambda/shared/notification-ingest.js), whatever produced it. The event
+// source mapping drops the updates that are not a new notification (its own
+// delivery entries, a read, a redaction) before they reach the function
+// (terraform/modules/api/lambda/notification-delivery-stream-filters.json).
+// It has no route.
 //
 // For each new notification it asks the notification settings for the
 // channels of the recipient (lambda/shared/notification-settings.js): the
@@ -13,11 +16,12 @@
 // A record of the stream shows a notification as it was written. Before the
 // function sends it, it reads the record as the store holds it at that time,
 // and sends that: a notification that was deleted in the meantime, or that a
-// newer occurrence replaced, is not sent, and text that was taken out of it
-// (a redacted message) is not in what is sent. A record that is handled again
+// newer occurrence replaced, is not sent, nor is one the person read in the
+// meantime, and text that was taken out of it (a redacted message) is not in
+// what is sent. A record that is handled again
 // after a failure is read again as well.
 //
-// Three channels are delivered today:
+// Four channels are delivered today:
 //   in-app    the notification is sent to the personal channel of the person
 //             on the WebSocket of the platform (lambda/shared/ws-fanout.js).
 //             The open applications of that person show it. A person who has
@@ -30,13 +34,22 @@
 //   slack     a summary and link to a verified personal account or the space's
 //             configured Slack channel (slack.js). Space records use only
 //             their space settings, independently of personal recipients.
+//   teams     a summary and link to the Microsoft account a person linked,
+//             or to the space's configured Microsoft Teams channel
+//             (teams.js). Space records use only their space settings, as
+//             for Slack.
 //
 // A batch of the stream is answered record by record: a record that failed is
-// handled again, a limited number of times, on all of its channels. The
-// application shows a notification once, however often it arrives. A browser
-// shows a push notification again that the person dismissed or opened, so
-// browser push keeps what a push service answers to itself (web-push.js): a
-// record fails only when something of the platform could not be read.
+// handled again, a limited number of times, and so are the records after it in
+// the stream, which may have been delivered already. So a channel a
+// notification was sent on is recorded on the notification
+// (recordNotificationDelivery of the notification store), and a record that is
+// handled again is sent only on the channels that are not recorded as sent.
+// Slack and Teams claim and record their own attempts (slack.js, teams.js);
+// in-app and browser push are recorded here. A browser shows a push
+// notification again that the person dismissed or opened, so browser push
+// also keeps what a push service answers to itself (web-push.js): a record
+// fails only when something of the platform could not be read.
 //
 // No log line holds the text of a notification, an excerpt or a name.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -46,7 +59,11 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { notificationEntryOf } from '../shared/notification-entry.js';
 import { createNotificationPushDevices } from '../shared/notification-push-devices.js';
-import { IN_APP_CHANNEL, WEB_PUSH_CHANNEL } from '../shared/notification-registry.js';
+import {
+  IN_APP_CHANNEL,
+  TEAMS_CHANNEL,
+  WEB_PUSH_CHANNEL,
+} from '../shared/notification-registry.js';
 import { createNotificationSettings } from '../shared/notification-settings.js';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
@@ -61,6 +78,8 @@ import { createWebPushSender } from './web-push.js';
 import { createSlackSender } from './slack.js';
 import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackClient } from '../shared/slack/client.js';
+import { createDeliveryTeamsClient, createTeamsSender } from './teams.js';
+import { createTeamsStore } from '../shared/teams/store.js';
 import { membershipStore } from '../shared/space-membership.js';
 
 const logger = new Logger({ persistentKeys: { component: 'notification-delivery' } });
@@ -82,6 +101,7 @@ const channelSenders = {
     }),
   [WEB_PUSH_CHANNEL]: (notification) => sendWebPush(notification),
   slack: (notification) => sendSlack(notification),
+  [TEAMS_CHANNEL]: (notification) => sendTeams(notification),
 };
 
 // The notification settings, the notification store and the sender of browser
@@ -97,6 +117,21 @@ const defaultSpaceChannelsOf = async (recipient) =>
 let sharedStore;
 const notifications = () => (sharedStore ??= createNotificationStore({ ddb: ddb() }));
 const defaultStoredOf = (key) => notifications().getNotification(key);
+// Records that a notification was sent on a channel. The occurrence is named,
+// so that the entry never lands on a newer occurrence that replaced the record
+// in the meantime: that one was not sent yet.
+const defaultRecordSent = ({ record, channel }) =>
+  notifications().recordNotificationDelivery({
+    recipientKey: record.recipientKey,
+    notificationId: record.notificationId,
+    channel,
+    outcome: { status: 'sent' },
+    expectedOccurrence: record,
+  });
+// The channels whose delivery this function records. Slack and Teams claim a
+// channel before they post and record the outcome themselves (slack.js,
+// teams.js).
+const RECORDED_HERE = new Set([IN_APP_CHANNEL, WEB_PUSH_CHANNEL]);
 let sharedWebPush;
 const sendWebPush = (notification) => {
   sharedWebPush ??= createWebPushSender({
@@ -128,6 +163,26 @@ const sendSlack = (notification) => {
   });
   return sharedSlack(notification);
 };
+let sharedTeams;
+const sendTeams = (notification) => {
+  sharedTeams ??= createTeamsSender({
+    ddb: ddb(),
+    settingsTableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+    settings: settings(),
+    memberships: membershipStore,
+    store: createTeamsStore({
+      ddb: ddb(),
+      secrets: new SecretsManagerClient({}),
+      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+      appSecretId: process.env.TEAMS_APP_SECRET_ARN,
+    }),
+    client: createDeliveryTeamsClient(),
+    notifications: notifications(),
+    platformUrl: process.env.PLATFORM_URL,
+    logger,
+  });
+  return sharedTeams(notification);
+};
 
 // The value of an attribute of a stream image. A record of the notification
 // store holds text, numbers and maps of them
@@ -155,6 +210,11 @@ const itemOf = (image) =>
 //           out): its new image has `displayReplacedAt`, which the record of
 //           a newer occurrence never has.
 //   REMOVE  a notification that expired
+// The filter of the event source mapping
+// (terraform/modules/api/lambda/notification-delivery-stream-filters.json)
+// drops most of the records left out here before they reach the function;
+// test/stream-filter.test.js keeps the two in agreement. This check stays:
+// the filter names the channels of the store one by one.
 const newNotificationOf = ({ eventName, dynamodb }) => {
   if (!dynamodb?.NewImage || (eventName !== 'INSERT' && eventName !== 'MODIFY')) return undefined;
   const record = toNotificationRecord(itemOf(dynamodb.NewImage));
@@ -174,6 +234,9 @@ const newNotificationOf = ({ eventName, dynamodb }) => {
 const showsSameOccurrence = (stored, written) =>
   stored.createdAt === written.createdAt && stored.occurrenceId === written.occurrenceId;
 
+// Whether the stored record shows that the notification was sent on a channel.
+const wasSentOn = (record, channel) => record.delivery?.[channel]?.status === 'sent';
+
 // The error of a library names a field and a reason, or an operation; its
 // cause may hold values of the notification, so only its name is logged.
 const failureFields = (error) => ({
@@ -190,19 +253,42 @@ const failureFields = (error) => ({
 // notification store on the table the environment names. `senders` holds how
 // each channel is delivered. The returned function answers one batch of the
 // stream with the records that failed. `spaceChannelsOf` resolves shared
-// destinations through the space settings.
+// destinations through the space settings. `recordSent({ record, channel })`
+// records that the record was sent on an in-app or browser push channel; by
+// default on the notification store.
 export const createNotificationDeliveryHandler =
   ({
     channelsOf = defaultChannelsOf,
     spaceChannelsOf = defaultSpaceChannelsOf,
     storedOf = defaultStoredOf,
     senders = channelSenders,
+    recordSent = defaultRecordSent,
     logger: log,
     clock = () => Date.now(),
   }) =>
   async (event) => {
     const records = event?.Records ?? [];
     const batchItemFailures = [];
+
+    // Sends the record on one channel and, for in-app and browser push,
+    // records that it was sent. The notification was sent even when that
+    // record cannot be written: failing the record would send it again on
+    // every channel. Only a repeat of this channel remains possible, should
+    // the record come back for another one.
+    const sendOn = async (channel, { recipient, record, sequenceNumber }) => {
+      await senders[channel]({ ...recipient, record });
+      if (!RECORDED_HERE.has(channel)) return;
+      try {
+        await recordSent({ record, channel });
+      } catch (error) {
+        log.warn('Notification delivery not recorded', {
+          event: 'NotificationDeliveryNotRecorded',
+          sequenceNumber,
+          channel,
+          ...failureFields(error),
+        });
+      }
+    };
 
     const deliver = async (streamRecord) => {
       const written = newNotificationOf(streamRecord);
@@ -219,10 +305,15 @@ export const createNotificationDeliveryHandler =
       // Read last, so that what is sent is what the store holds at that time.
       const record = await storedOf(written);
       if (!record || !showsSameOccurrence(record, written)) return;
-      // Every channel is given its turn: one that fails does not cut another
-      // short. The record then counts as failed.
+      // The person opened it already, in the inbox or from another device.
+      if (record.readAt !== undefined) return;
+      // A channel it was sent on before is left out. Every other channel is
+      // given its turn: one that fails does not cut another short. The record
+      // then counts as failed.
+      const pending = channels.filter((channel) => senders[channel] && !wasSentOn(record, channel));
+      const sequenceNumber = streamRecord.dynamodb?.SequenceNumber;
       const sent = await Promise.allSettled(
-        channels.map(async (channel) => senders[channel]?.({ ...recipient, record })),
+        pending.map((channel) => sendOn(channel, { recipient, record, sequenceNumber })),
       );
       const failed = sent.find(({ status }) => status === 'rejected');
       if (failed) throw failed.reason;

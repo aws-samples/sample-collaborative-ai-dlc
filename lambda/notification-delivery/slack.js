@@ -9,6 +9,7 @@ import {
 } from '../shared/notification-registry.js';
 import { createSlackConnection } from '../shared/slack/connection.js';
 import { SlackSettingsError } from '../shared/slack/client.js';
+import { createDestinationQueue } from './destination-queue.js';
 import { slackNotificationMessage } from './slack-message.js';
 
 // Like browser push, Slack is best effort. Only an explicit rate-limit refusal
@@ -116,20 +117,7 @@ export const createSlackSender = ({
   // Slack normally accepts one post per second in a conversation. Keep posts
   // from this worker in order, including the cooldown after each attempt.
   // Slack's Retry-After remains authoritative across other workers and apps.
-  const pending = new Map();
-  const inDestinationOrder = async (destination, send) => {
-    const previous = pending.get(destination);
-    const current = (async () => {
-      if (previous) await previous;
-      return send();
-    })();
-    const cooldown = current.catch(() => {}).then(() => pause(1000));
-    pending.set(destination, cooldown);
-    void cooldown.then(() => {
-      if (pending.get(destination) === cooldown) pending.delete(destination);
-    });
-    return current;
-  };
+  const inDestinationOrder = createDestinationQueue({ cooldownMs: 1000, pause });
   return async (notification) => {
     const { userId, record } = notification;
     const initial = await store.read();

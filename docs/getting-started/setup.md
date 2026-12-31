@@ -91,6 +91,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 
 | Variable                                                                                      | Description                                                                                |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`alarm_actions`](#alarm_actions)                                                             | Existing SNS topics (or other alarm actions) that every platform alarm notifies.           |
 | [`acm_certificate_arn`](#acm_certificate_arn)                                                 | Existing us-east-1 certificate for the application hostnames.                              |
 | [`agentcore_image_tag`](#agentcore_image_tag)                                                 | Use a pre-built AgentCore ECR image instead of a local build.                              |
 | [`aidlc_custom_source_gitlab_token_secret_arn`](#aidlc_custom_source_gitlab_token_secret_arn) | Token secret for importing private GitLab methodology releases.                            |
@@ -357,17 +358,17 @@ A deployment can carry its own logo, wordmark, colours and fonts without changin
 1. Put the assets in a folder outside the repository, for example `brand/` holding `brand.css`, `logo.svg`, `wordmark.svg`, `wordmark-dark.svg` and any fonts. Set `AIDLC_BRANDING_DIR` to it, and `deploy-frontend.sh` copies it to `/branding/` in the site.
 2. Point the build at the files with these variables, exported when you run `deploy-frontend.sh`:
 
-| Variable                   | Effect                                                                                          | Default           |
-| -------------------------- | ----------------------------------------------------------------------------------------------- | ----------------- |
-| `VITE_BRAND_STYLESHEET`    | stylesheet loaded after the app's own CSS, before the first paint                               | none              |
-| `VITE_BRAND_WORDMARK`      | wordmark in the header and on the sign-in card, replacing the icon                              | none              |
-| `VITE_BRAND_WORDMARK_DARK` | wordmark for the dark theme                                                                     | the wordmark      |
-| `VITE_BRAND_LOGO`          | the app's mark: header icon when there is no wordmark, the Spaces page header, and the tab icon | `/logo.svg`       |
-| `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                              | `AI-DLC`          |
-| `VITE_BRAND_FAVICON`       | browser tab icon                                                                                | the logo          |
-| `VITE_BRAND_TITLE`         | browser tab title                                                                               | the default title |
-| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                 | see below         |
-| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: an opaque square PNG of 180 px or more                     | see below         |
+| Variable                   | Effect                                                                                                           | Default                                             |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `VITE_BRAND_STYLESHEET`    | stylesheet loaded after the app's own CSS, before the first paint                                                | none                                                |
+| `VITE_BRAND_WORDMARK`      | wordmark in the header and on the sign-in card, replacing the icon                                               | none                                                |
+| `VITE_BRAND_WORDMARK_DARK` | wordmark for the dark theme                                                                                      | the wordmark                                        |
+| `VITE_BRAND_LOGO`          | the app's mark, in both themes: header icon when there is no wordmark, the My work page header, and the tab icon | `/logo.svg`, and `/logo-dark.svg` in the dark theme |
+| `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                                               | `AI-DLC`                                            |
+| `VITE_BRAND_FAVICON`       | browser tab icon                                                                                                 | the logo                                            |
+| `VITE_BRAND_TITLE`         | browser tab title                                                                                                | the default title                                   |
+| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                                  | see below                                           |
+| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: a square PNG of 180 px or more                                              | see below                                           |
 
 ```bash
 export AIDLC_BRANDING_DIR="$PWD/../brand"
@@ -390,6 +391,8 @@ export VITE_BRAND_MANIFEST=/branding/manifest.webmanifest
 export VITE_BRAND_APP_ICON=/branding/app-icon.png
 ```
 
+The background of the home-screen icon decides how it looks on an iPhone or iPad. iOS puts an icon with a transparent background on a tile of its own: white by default, dark in the dark icon style of the Home Screen, glass in the clear and tinted styles (seen on iOS 27.2; older versions paint a transparent background black). The built-in icon is made that way. An icon with a background of its own keeps it in every style.
+
 #### Access the application
 
 ```bash
@@ -400,7 +403,7 @@ Open the domain in your browser to reach the sign-in page.
 
 #### Install as an app
 
-The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari.
+The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari. There the icon follows the icon style of the Home Screen: on a white tile by default, on a dark one in the dark style.
 
 ## Users and access
 
@@ -522,6 +525,297 @@ are rejected.
 For a separate free workspace and a repeatable test procedure, see
 [Slack connection testing](../development/testing.md#slack-connection).
 
+## Configure Microsoft Teams notifications
+
+A Platform Admin can connect one Microsoft Teams bot in **Platform Admin →
+Notifications → Microsoft Teams**. Space Owners can then save the Teams
+channel of a space, and the bot posts the notifications the space chose to
+that channel. Members can connect their Microsoft account in **Account
+settings** and choose Microsoft Teams for their own notifications; the bot
+sends those to them in their chat with the bot.
+
+The platform uses a single-tenant bot of the Bot Framework in the Microsoft
+commercial cloud; Teams for government (GCC, GCC High and DoD) and the China
+cloud are not supported. Microsoft no longer lets you create
+[multi-tenant bots](https://learn.microsoft.com/azure/bot-service/bot-service-quickstart-registration),
+and the
+[Office 365 connectors](https://devblogs.microsoft.com/microsoft365dev/retirement-of-office-365-connectors-within-microsoft-teams/)
+(incoming webhooks) in Teams were retired.
+
+### Set up the Microsoft side
+
+If you have never set up a Teams bot, follow these steps in order. Each step
+names where it is done and what you see when it is missing. Microsoft now
+calls bots "agents" on some of its pages; the steps use the labels of the
+pages they link to.
+
+1. **Register an app in Microsoft Entra ID.** In the
+   [Microsoft Entra admin center](https://entra.microsoft.com), open **Entra
+   ID → App registrations → New registration** and choose **Single tenant
+   only** under **Supported account types**
+   ([Register an app](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)).
+   Use this app for the bot alone. Whoever holds its client secret can act as
+   the app, so give it no Microsoft Graph application permissions.
+   - On the **Overview** of the app, copy the **Application (client) ID** and
+     the **Directory (tenant) ID**.
+   - Under **Certificates & secrets**, create a client secret and copy its
+     **Value**; Entra ID shows it only once
+     ([Add a client secret](https://learn.microsoft.com/entra/identity-platform/how-to-add-credentials)).
+     Do not copy the **Secret ID**: Entra ID refuses it as an invalid client
+     secret (`AADSTS7000215`), and the card says to check the client secret.
+   - Under **Authentication**, add the **Web** platform with the redirect URI
+     `https://<your-platform-host>/teams/account/callback`. The setup guide of
+     the platform's Microsoft Teams card shows it with a copy button. No ID
+     token or implicit grant setting is needed. Members sign in with the
+     delegated `openid` and `profile` permissions. If your tenant limits user
+     consent or requires user assignment for the app, an administrator of the
+     tenant grants consent for these permissions, according to your tenant's
+     policy (see
+     [Configure how users consent to applications](https://learn.microsoft.com/entra/identity/enterprise-apps/configure-user-consent)).
+     An app registration with a custom signing key (a claims-mapping policy)
+     is not supported: the sign-in fails with "could not be verified".
+
+   _When it is missing:_ **Save and connect** in Platform Admin says what
+   Entra ID refused (the tenant, the app ID, or a wrong or expired secret) and
+   stores nothing. Without the redirect URI, Microsoft refuses the sign-in of
+   a member on its own page
+   ([redirect URI mismatch](https://learn.microsoft.com/troubleshoot/entra/entra-id/app-integration/error-code-aadsts50011-redirect-uri-mismatch)).
+
+2. **Register the bot as an Azure Bot.** In the
+   [Azure portal](https://portal.azure.com/), create an **Azure Bot**
+   resource. Under **Microsoft App ID**, choose the type **Single Tenant** and
+   use the existing app registration of step 1
+   ([Register a bot with Azure](https://learn.microsoft.com/azure/bot-service/bot-service-quickstart-registration)).
+   Under **Channels**, select **Microsoft Teams**, read and agree to the terms
+   of service, keep the commercial cloud on the **Messaging** tab (not a
+   government cloud), and select **Apply**
+   ([Connect a bot to Microsoft Teams](https://learn.microsoft.com/azure/bot-service/channel-connect-teams)).
+   The platform only sends messages and receives none, so it has no messaging
+   endpoint to give you.
+
+   _When it is missing:_ the credentials are still accepted, because a token
+   of Entra ID does not prove that the bot is registered for Teams. The first
+   message fails instead: when Teams refuses the bot, the card in Platform
+   Admin shows **Needs attention**.
+
+   Microsoft also documents a Teams-managed registration of the bot, made in
+   the Teams Developer Portal or with the Teams developer CLI, which needs no
+   Azure subscription
+   ([Choose a registration type](https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/choose-agent-registration-type)).
+   It is not verified with this platform yet, so this guide describes the
+   Azure Bot only.
+
+3. **Create the Teams app of the bot.** An Azure Bot alone is not a Teams app,
+   and people cannot chat with a bot that is not connected to one
+   ([Upload your custom app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-upload)).
+   In the [Teams Developer Portal](https://dev.teams.microsoft.com/), select
+   **Apps → New app**
+   ([Developer Portal](https://learn.microsoft.com/microsoftteams/platform/concepts/build-and-test/teams-developer-portal)).
+   - Under **Basic information**, fill in the app names, the short and full
+     descriptions, the developer name and the website, privacy and terms of
+     use URLs: the
+     [app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-developer)
+     requires them before the app can be published.
+   - Under **Branding**, add a color icon of 192×192 pixels and an outline
+     icon of 32×32 pixels, both PNG
+     ([icons](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-icons)).
+   - Under **App features**, add a **Bot** with the app (client) ID of step
+     1, which is the Microsoft App ID of the Azure Bot of step 2: enter that
+     ID or pick that bot, and do not let the Developer Portal create a bot of
+     its own. The manifest keeps it as `botId`, the Microsoft App ID of the
+     bot
+     ([app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-bots)).
+     The Entra app, the Azure Bot, the Teams app and Platform Admin must all
+     have this one ID. Select the **Team** scope, for space
+     channels, and the **Personal** scope, for personal messages (`team` and
+     `personal` in the
+     [app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-bots)).
+   - In the manifest of the app (`manifest.json`), set `"manifestVersion"`
+     to `"1.25"` or later, add `"supportsChannelFeatures": "tier1"` at the
+     top level, and remove `"supportedChannelTypes"` if it is there: an app
+     with manifest v1.25 or later that declares `supportedChannelTypes` cannot
+     be uploaded. For a private or shared channel, also add the app to that
+     channel in step 5
+     ([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels#migrate-from-supportedchanneltypes)).
+
+   _When it is missing:_ there is nothing to install in steps 4 and 5, and
+   every message is refused as described in step 6.
+
+4. **Make the app available in your organization.** In the Developer Portal,
+   select **Publish → Publish to org**; a Teams administrator approves it in
+   the Teams admin center
+   ([Publish your app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-publish-overview)).
+   Or upload it as a custom app in Teams: first download the app package, a
+   zip file, from the Developer Portal (**Publish → Publish to store →
+   Download app package**,
+   [Manage your apps](https://learn.microsoft.com/microsoftteams/platform/concepts/build-and-test/manage-your-apps-in-developer-portal)),
+   then select **Apps → Manage your apps → Upload an app → Upload a custom
+   app** in Teams; the Teams administrator must allow custom apps for you
+   ([Upload custom apps](https://learn.microsoft.com/microsoftteams/teams-custom-app-policies-and-settings)).
+
+   _When it is missing:_ the app cannot be added in Teams, so step 5 cannot be
+   done. When the policies of the tenant block it, adding the app to a team
+   fails with "Permissions needed. Ask your IT admin to add … to this
+   team/chat/meeting." (as Teams showed it in December 2026). Any of these
+   settings in the Teams admin center can be the cause (labels as the admin
+   center showed them in December 2026):
+   - In **Teams apps → Manage apps**, open the app. Its app status must be
+     **Unblocked**, and under **Manage access**, **Available to** must
+     include the people who add it, for example **Everyone (org-wide
+     default)**. **Installed for** installs the app in the personal scope of
+     the people it names, for example **Everyone**, which personal messages
+     need. The same page has **Add to team**, to add the app to the team of a
+     space channel. If the app was submitted to the organization, its
+     **Publishing status** must be **Published**
+     ([Manage apps](https://learn.microsoft.com/microsoftteams/manage-apps),
+     [Publish a custom app](https://learn.microsoft.com/microsoftteams/submit-approve-custom-apps)).
+   - Custom apps must be allowed in **Org-wide app settings**, and **Upload
+     custom apps** must be on in the app setup policy of those people, under
+     **Teams apps → Setup policies**, where **Global (Org-wide default)**
+     applies to everyone without another policy
+     ([Manage custom app policies and settings](https://learn.microsoft.com/microsoftteams/teams-custom-app-policies-and-settings),
+     [App setup policies](https://learn.microsoft.com/microsoftteams/teams-app-setup-policies)).
+
+   A bot works in Teams only as part of a Teams app package, with custom app
+   upload allowed and the app allowed in the organization. To upload a
+   changed manifest again, delete the existing app first, then upload the
+   changed package. After a policy is edited or assigned, the change can
+   take a few hours to take effect
+   ([App setup policies](https://learn.microsoft.com/microsoftteams/teams-app-setup-policies#use-app-setup-policy-to-allow-agents)).
+
+5. **Install the app where messages go.**
+   - Add the app to each team whose channel a space uses. For a private or
+     shared channel, also add it to that channel
+     ([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
+   - Install it for the people who want personal messages: a Teams
+     administrator sets **Installed for** on the app (step 4) or adds it to
+     an app setup policy in the Teams admin center (**Teams apps → Setup
+     policies**), which installs it for the people of that policy, or each
+     person adds the app in Teams. A change to a policy
+     can take a few hours
+     ([App setup policies](https://learn.microsoft.com/microsoftteams/teams-app-setup-policies)).
+
+   The platform installs nothing for you. Teams accepts a message a bot sends
+   on its own only where its app is installed
+   ([Send proactive messages](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
+
+6. **Know the symptoms of a missing step.**
+   - **A team without the app:** Teams refuses the post (403) and nothing
+     appears in the channel. The refusal shows only in the logs of the
+     notification delivery function: `NotificationTeamsFailed` with the code
+     `TEAMS_APP_NOT_IN_TEAM`, or `TEAMS_CHANNEL_NOT_FOUND` for a channel that
+     does not exist.
+   - **A person without the app:** the same for that person, with the code
+     `TEAMS_APP_NOT_INSTALLED_FOR_PERSON`. Microsoft answers such a message
+     with a 403 `ForbiddenOperationException`. Other people and the space
+     channel are not affected.
+   - A 403 usually means that the app is missing, but a Teams administrator
+     may also have blocked the app, or the person may have blocked the bot.
+     When Microsoft names the cause, the log line has it in `providerCode`,
+     for example `BotDisabledByAdmin`, `ConversationBlockedByUser` or
+     `BotNotInConversationRoster`
+     ([status codes](https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#status-codes-from-agent-conversational-apis)).
+     A tenant in a government cloud shows on the card as **Needs attention**.
+   - **A Teams app with another bot ID:** Teams cannot add the app to a team
+     ("We can't add … to the … team", as Teams showed it in December 2026).
+     Check that the `botId` of the app is the app (client) ID saved in
+     Platform Admin.
+   - **The bot refused by Teams** (for example, the Azure Bot was deleted or
+     has no Microsoft Teams channel): the card in Platform Admin shows **Needs
+     attention** and messages stop. The same happens when the stored client
+     secret is gone; save the credentials again.
+   - **"Microsoft Entra ID refused the token request"** on the card, or
+     `TEAMS_TOKEN_REFUSED` in `NotificationTeamsConnectionFailed`: Entra ID
+     refused to issue a token for a reason other than the credentials, for
+     example a Conditional Access policy of the tenant, or a request the
+     platform should not send. The message and the `providerCode` of the log
+     line name the OAuth error, such as `access_denied` or `invalid_scope`.
+     For `access_denied`, ask the Entra administrator of the tenant to check
+     its Conditional Access policies; for another error, open an issue in the
+     project repository with it. The card shows the refusal after **Save and
+     connect** or **Check connection**; during delivery only the log line does,
+     and the connection stays as it is.
+
+   The platform shows a missing Teams app (in a team, or for a person) only
+   in the logs.
+
+### Connect the bot to the platform
+
+In the platform's Microsoft Teams card, enter the **Directory (tenant) ID**,
+the **App (client) ID** and the **Client secret** of step 1, then select
+**Save and connect**. The platform asks Microsoft Entra ID for a Bot Framework
+token with these credentials before it stores them. If Entra ID refuses them,
+the card shows what is wrong and nothing is stored. A token proves that the
+three values belong together; it does not prove that the bot is registered for
+Teams.
+
+The client secret is stored in Secrets Manager, never in Terraform variables,
+DynamoDB or frontend configuration, and is not returned to the browser.
+
+**Check connection** asks Entra ID for a token again: an expired or deleted
+secret then shows as **Needs attention**. **Replace credentials** stores new
+ones, also after a secret expired. The previous secret stays valid in Entra ID
+until you delete it there, so delete it once the new one is saved.
+**Disconnect** stops using the bot and keeps its credentials; **Connect**
+checks them and uses the bot again.
+
+### What the bot sends
+
+Each notification of a space starts a new post in its channel, with a short
+summary and an **Open in AI-DLC** button. A personal notification goes to the
+chat of the bot with the person, with the same summary and button: before
+each message, the platform asks Teams for that chat and posts to it. Before it
+sends a personal message, the platform checks again that the person is still
+a member of the space, chose Microsoft Teams for that kind of notification,
+and linked their account through the bot that is connected now.
+
+Delivery is best effort, as for Slack: an answer that does not confirm the
+message is not retried, because the message may already be in Teams. Delivery
+waits at most 5 seconds for each answer of Microsoft; a later answer counts as
+not confirmed, so the log may say a message was not sent while it is in Teams.
+Messages
+to the same channel or person go one at a time, 0.55 seconds apart, within the
+per-second
+[rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)
+of Teams for one conversation and within 60 in 30 seconds for one container
+of the delivery function. A refusal for a rate limit is waited for once when
+Teams asks for 2 seconds or less, and is otherwise logged. If Teams refuses the bot
+itself, the card in Platform Admin shows **Needs attention** and messages
+stop. Fix the Azure Bot, then select **Check connection**: the check asks
+Entra ID only, so the next message shows whether Teams accepts the bot again.
+
+A member connects their account in **Account settings → Microsoft Teams** by
+signing in with their Microsoft account in the tenant of the bot. Microsoft
+Teams then appears in their notification settings, not selected; they choose
+it for the kinds they want. The platform keeps the Microsoft object ID, the
+tenant ID and the display name of that account, and no email address or
+token. A link counts only while the bot keeps the same tenant and app ID:
+after **Replace credentials** with another app or tenant, members connect
+again. A new client secret for the same app keeps the links. After the bot
+moves to another tenant, Space Owners save a channel of that tenant: the
+saved channel IDs belong to the teams of the old one. A guest of the tenant of
+the bot can also connect their account; the platform keeps the object ID the
+guest has in that tenant. Whether a guest receives personal messages is not
+verified.
+
+Before the bot can post to a channel, its Teams app must be installed in the
+team that holds the channel. Teams accepts a message a bot sends on its own
+only in a team where the app of the bot is installed
+([Send proactive messages](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
+An Azure Bot alone is not a Teams app: create a Teams app connected to the bot,
+for example in the Teams Developer Portal, make it available in your
+organization, and add it to each team whose channel a space uses
+([Upload your custom app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-upload)).
+The platform does not install the app for you. For a private or shared
+channel, also add the app to that channel
+([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
+
+The Notification Settings Lambda reaches `login.microsoftonline.com` over the
+internet, and the Notification Delivery Lambda reaches it and
+`smba.trafficmanager.net`, the address of Teams for messages a bot sends on
+its own. With [`lambda_vpc_scope`](#lambda_vpc_scope) set to `"public-egress"`
+or `"all"`, they do so through the NAT gateway.
+
 ## Configure provider OAuth apps
 
 The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, Azure Repos, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud) so an intent can be started from a tracker issue or work item. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, Azure Repos, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).
@@ -536,7 +830,7 @@ terraform -chdir=terraform output -raw application_domain
 
 ### GitHub (code host + GitHub Issues)
 
-The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
+The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
 
 Configure OAuth and GitHub App independently. They remain enabled simultaneously, and each space chooses its authentication type.
 
@@ -717,7 +1011,7 @@ Bitbucket OAuth scopes are the singular scope names (`account`, `email`, `reposi
 
 Collab users choose **Connect Azure Repos** and authorize access with their work account. Microsoft can reuse an existing Entra browser session, including one used to sign into Collab. The connector obtains a separate Azure DevOps token. The user then selects repositories and confirms delegation for the space. Space owners can use that connection to [add Azure Boards](../using-the-platform/git-integration.md#binding-a-tracker-to-a-space) for the Azure DevOps project.
 
-Entra redirects the browser to `/azure-devops/callback`. That page sends the authorization code and signed state to `POST /api/azure-devops/callback` in the request body because Entra codes can exceed the regional WAF's 2 KB query-string limit.
+Entra redirects the browser to `/azure-devops/callback`. That page sends the authorization code and signed state to `POST /api/azure-devops/callback` in the request body because Entra codes can exceed the regional WAF's 2 KB query-string limit. Like every provider callback, the request carries the session of the signed-in person, the connection is stored only for the account that started it, and the signed state is accepted once.
 
 If Microsoft returns `AADSTS650052`, verify the tenant ID in step 1. In that tenant, search **Entra ID → Enterprise applications → All applications** for the Azure DevOps application ID `499b84ac-1321-427f-aa17-267ca6975798`. If it is missing, ask an Entra administrator to [create the Azure DevOps service principal](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/create-service-principal-cross-tenant) in that tenant. Then choose **Connect Azure Repos** again.
 
@@ -832,7 +1126,7 @@ Find the setting you want in the [configuration reference](#configuration-refere
 bash /tmp/aidlc-install.sh update --reapply
 ```
 
-`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and rebuilds the web application.
+`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and deploys the web application again. It rebuilds the web application only when its sources or settings changed; otherwise it reuses the last build (see [Installer files](#installer-files)). To force a rebuild, delete the `frontend-build` folder of the data directory first.
 
 The command still checks for the newest release. To change settings while keeping your current software version, first look up that version with `status`, then include it:
 
@@ -848,6 +1142,7 @@ By default, the installer stores these files in your home directory (`~`):
 
 - **Downloaded releases:** `~/.local/share/collaborative-ai-dlc/releases/`, with a separate folder for each fixed release version.
 - **Terraform settings:** `~/.config/collaborative-ai-dlc/terraform/environments/`, reused across updates.
+- **Last frontend build:** `~/.local/share/collaborative-ai-dlc/frontend-build/`, reused by the next update when the frontend has not changed (see below).
 - **Terraform providers:** `~/.local/share/collaborative-ai-dlc/terraform-plugin-cache/`, shared by the release folders so an update does not download them again.
 - **Terraform modules:** `terraform/.terraform/modules/` inside each release folder. The installer's `terraform init` skips the modules that only the tests in `terraform/tests` use, because a deployment never runs them. A release folder then holds about 60 MB of modules instead of about 850 MB.
 
@@ -867,6 +1162,8 @@ AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
 ```
 
 The installer skips the test modules by pointing `terraform init` at the empty folder `terraform/.terraform/no-tests`; do not put files there. Because of this, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
+
+The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), `scripts/deploy-frontend.sh` (the build commands), the generated settings, the branding assets, the `VITE_*` and `NODE_ENV` environment and the Node.js version are all unchanged; a checkout with local changes, or a saved build that cannot be read, always builds. It holds one build, is kept after `destroy`, and is safe to delete. Do not run two updates that share the data directory at the same time. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
 
 ### Update a manual installation
 
@@ -1004,7 +1301,7 @@ For a release installation, select the previous version. The installer refuses a
 bash /tmp/aidlc-install.sh update --version <previous-version> --allow-downgrade
 ```
 
-`--version` without `--ref` also moves a branch-tracking installation back to release tags. `main` carries the development version of the next release, such as `2.6.0-dev`, which is higher than every published version, so a move from `main` to a release needs `--allow-downgrade` too. When the branch has the same package version as the selected release, as a release line branch such as `release/2.5.x` does, the installer reports that it is already on that version and changes nothing; add `--reapply`:
+`--version` without `--ref` also moves a branch-tracking installation back to release tags. `main` carries the development version of the next release, such as `2.7.0-dev`, which is higher than every published version, so a move from `main` to a release needs `--allow-downgrade` too. When the branch has the same package version as the selected release, as a release line branch such as `release/2.5.x` does, the installer reports that it is already on that version and changes nothing; add `--reapply`:
 
 ```bash
 bash /tmp/aidlc-install.sh update --version <release-version> --reapply
@@ -1110,7 +1407,7 @@ Operators have two equivalent paths, both idempotent:
     --payload '{"dryRun":true}' --cli-binary-format raw-in-base64-out /tmp/out.json
   ```
 
-Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../using-the-platform/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
+Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../development/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
 
 ## Terraform variable details
 
@@ -1177,7 +1474,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 | `"public-egress"` | Also routes OAuth connectors, Slack notification settings, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
 | `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                                             |
 
-Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
+Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../development/git-integration.md#static-egress-ips).
 
 #### `vpc_block_public_access_exclusion`
 
@@ -1229,6 +1526,16 @@ Example: `cors_allow_localhost = false` is recommended for production deployment
 
 ### Logging, encryption, and data protection
 
+#### `alarm_actions`
+
+**Type:** list of strings. **Default:** `[]`.
+
+Existing CloudWatch alarm-action ARNs, typically SNS topics, that every platform alarm notifies: when it fires and again when it recovers. The platform alarms on problems an operator has to act on, such as a failed user access or discussion file cleanup, a missed scheduled run, a notification request moved to its dead-letter queue, and Yjs worker capacity. With `[]` no alarm notifies anyone, and alarms only change state in the CloudWatch console.
+
+Example: `alarm_actions = ["arn:aws:sns:us-east-1:111122223333:ops-alerts"]`. The deployment does not create the topic or its subscriptions: create the topic, subscribe an email address or chat integration, and confirm the subscription before you rely on it. The topic policy must let CloudWatch (`cloudwatch.amazonaws.com`) publish to it, and an encrypted topic's key must allow it too.
+
+On a new deployment, the apply creates the alarms and each one sends a notification as it settles into its first state, so expect a short burst. On an existing deployment, setting `alarm_actions` updates the alarms without changing their state, and an alarm notifies only when its state changes: the apply sends nothing, and an alarm that is already in ALARM stays silent until it recovers and fires again. After the apply, check the CloudWatch console for alarms already in ALARM. Alarms added by later updates notify the same actions. [`yjs_scaling.alarm_actions`](#yjs_scaling), when set, replaces this list for the Yjs worker alarm only.
+
 #### `api_access_log_identity`
 
 **Type:** bool. **Default:** `null` (enabled when `environment` is `prod`).
@@ -1262,7 +1569,7 @@ The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the
 
 **Type:** string. **Default:** `"INFO"`.
 
-Allowed values are case-sensitive. `DEBUG` includes diagnostic messages; `INFO` includes normal operation messages; `WARN` keeps warnings and more severe messages; `ERROR` keeps errors and critical messages; `CRITICAL` keeps only critical messages; `SILENT` suppresses Powertools logger output. Each level except `SILENT` includes higher-severity messages. This does not suppress every log written directly by a dependency or CLI.
+Allowed values are case-sensitive. `DEBUG` includes diagnostic messages; `INFO` includes normal operation messages; `WARN` keeps warnings and more severe messages; `ERROR` keeps errors and critical messages; `CRITICAL` keeps only critical messages; `SILENT` suppresses Powertools logger output. Each level except `SILENT` includes higher-severity messages. This does not suppress every log written directly by a dependency or CLI. Some alarms of lost notifications count warnings, so they need `WARN` or below, and `SILENT` quiets every alarm that counts a log line (see [Notification delivery](../concepts/data-model.md#notification-delivery)).
 
 Example: `powertools_log_level = "DEBUG"` while diagnosing a problem, then restore `"INFO"` to reduce log volume.
 
@@ -1436,7 +1743,7 @@ github_instance_secrets = {
 }
 ```
 
-See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
+See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
 
 #### `github_instance_app_secrets`
 
@@ -1452,7 +1759,7 @@ github_instance_app_secrets = {
 }
 ```
 
-See [GHES App setup and independent testing](../using-the-platform/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
+See [GHES App setup and independent testing](../development/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
 
 #### `gitlab_instance_secrets`
 
@@ -1468,7 +1775,7 @@ gitlab_instance_secrets = {
 }
 ```
 
-Register the OAuth app and provide network access as described in [self-managed GitLab setup](../using-the-platform/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
+Register the OAuth app and provide network access as described in [self-managed GitLab setup](../development/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
 
 #### `lane_sync_policy`
 
@@ -1659,7 +1966,7 @@ Controls the Yjs collaboration server's Fargate workers, memory safeguards, and 
 | `max_document_bytes`       | `8388608` (8 MiB)     | Maximum encoded size of one document; positive whole number of bytes.                                                                                                    |
 | `max_total_document_bytes` | `67108864` (64 MiB)   | Total encoded-document budget per worker; positive whole number of bytes, at least `max_document_bytes`.                                                                 |
 | `max_buffered_bytes`       | `16777216` (16 MiB)   | Socket-buffer limit in bytes; positive whole number, at least `max_document_bytes + 1024` for framing.                                                                   |
-| `alarm_actions`            | `[]`                  | Existing CloudWatch alarm-action ARNs, typically SNS topics; `[]` sends no alarm notifications. The same actions run for alarm and recovery transitions.                 |
+| `alarm_actions`            | `[]`                  | Alarm-action ARNs for the Yjs worker alarm only; `[]` uses the root [`alarm_actions`](#alarm_actions). The same actions run for alarm and recovery transitions.          |
 | `autoscaling`              | `null`                | Omit or use `null` for fixed capacity; `{}` enables scaling with the default bounds below and requires cluster mode.                                                     |
 | `autoscaling.min_capacity` | `2`                   | Minimum workers, a whole number at least 2 and no greater than `max_capacity`.                                                                                           |
 | `autoscaling.max_capacity` | `8`                   | Maximum workers, a whole number between `min_capacity` and 64.                                                                                                           |

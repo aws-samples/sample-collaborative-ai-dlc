@@ -120,6 +120,8 @@ export interface AuthSession {
   accessToken: string;
   idToken: string;
   refreshToken: string;
+  /** Cognito subject of the signed-in account. */
+  userId?: string;
 }
 
 export interface SessionResolution {
@@ -417,6 +419,7 @@ export const authService = {
             accessToken: session.tokens.accessToken.toString(),
             idToken: session.tokens.idToken?.toString() || '',
             refreshToken: (session.tokens as any).refreshToken?.toString() || '',
+            userId: session.userSub,
           },
           expired: false,
         };

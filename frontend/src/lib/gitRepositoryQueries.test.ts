@@ -7,21 +7,21 @@ import { gitRepositoryListQuery, gitRepositorySearchQuery } from './gitRepositor
 
 describe('repository query request wiring', () => {
   it.each<{ provider: GitProvider; instance?: string; path: string }>([
-    { provider: 'github', path: '/github/repos?page=1' },
+    { provider: 'github', path: '/github/repos?pagination=cursor' },
     {
       provider: 'github',
       instance: 'git.example.org:8443',
-      path: '/github/repos?instance=git.example.org%3A8443&page=1',
+      path: '/github/repos?pagination=cursor&instance=git.example.org%3A8443',
     },
-    { provider: 'gitlab', path: '/gitlab/repos' },
+    { provider: 'gitlab', path: '/gitlab/repos?pagination=cursor' },
     {
       provider: 'gitlab',
       instance: 'git.example.org',
-      path: '/gitlab/repos?instance=git.example.org',
+      path: '/gitlab/repos?pagination=cursor&instance=git.example.org',
     },
-    { provider: 'bitbucket', path: '/bitbucket/repos' },
-    { provider: 'azure-devops', path: '/azure-devops/repos' },
-    { provider: 'codecommit', path: '/codecommit/repos' },
+    { provider: 'bitbucket', path: '/bitbucket/repos?pagination=cursor' },
+    { provider: 'azure-devops', path: '/azure-devops/repos?pagination=cursor' },
+    { provider: 'codecommit', path: '/codecommit/repos?pagination=cursor' },
   ])('forwards cancellation for $path', async ({ provider, instance, path }) => {
     const get = vi.spyOn(api, 'get').mockResolvedValue([]);
     await queryClient.fetchInfiniteQuery(gitRepositoryListQuery(provider, instance));
@@ -32,7 +32,7 @@ describe('repository query request wiring', () => {
   it('uses the GitHub App discovery endpoint and signal', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue([]);
     await queryClient.fetchInfiniteQuery(gitRepositoryListQuery('github', undefined, 'github-app'));
-    expect(get).toHaveBeenCalledExactlyOnceWith('/github/app/repos', {
+    expect(get).toHaveBeenCalledExactlyOnceWith('/github/app/repos?pagination=cursor', {
       signal: expect.any(AbortSignal),
     });
     get.mockRestore();
@@ -46,25 +46,45 @@ describe('repository query request wiring', () => {
       }
     }
     expect(get.mock.calls.map(([path]) => path)).toEqual([
-      '/github/repos?page=1',
-      '/github/app/repos',
-      '/github/repos?instance=git.example.org%3A8443&page=1',
-      '/github/app/repos?instance=git.example.org%3A8443',
+      '/github/repos?pagination=cursor',
+      '/github/app/repos?pagination=cursor',
+      '/github/repos?pagination=cursor&instance=git.example.org%3A8443',
+      '/github/app/repos?pagination=cursor&instance=git.example.org%3A8443',
     ]);
     get.mockRestore();
   });
 
   it('scopes search to the selected GitLab host and forwards cancellation', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue([]);
-    await queryClient.fetchQuery(
+    await queryClient.fetchInfiniteQuery(
       gitRepositorySearchQuery('gitlab', 'git.example.org', ' my repo '),
     );
     expect(get).toHaveBeenCalledExactlyOnceWith(
-      '/gitlab/repos?instance=git.example.org&q=my+repo',
+      '/gitlab/repos?pagination=cursor&instance=git.example.org&q=my+repo',
       { signal: expect.any(AbortSignal) },
     );
     get.mockRestore();
   });
+
+  it.each(['oauth', 'github-app'] as const)(
+    'continues %s discovery on the same enterprise host',
+    async (source) => {
+      const get = vi
+        .spyOn(api, 'get')
+        .mockResolvedValueOnce({ repos: [], nextCursor: 'opaque-position' })
+        .mockResolvedValueOnce({ repos: [], nextCursor: null });
+      await queryClient.fetchInfiniteQuery({
+        ...gitRepositoryListQuery('github', 'git.example.org:8443', source),
+        pages: 2,
+      });
+      const route = source === 'github-app' ? '/github/app/repos' : '/github/repos';
+      expect(get.mock.calls.map(([path]) => path)).toEqual([
+        `${route}?pagination=cursor&instance=git.example.org%3A8443`,
+        `${route}?pagination=cursor&instance=git.example.org%3A8443&cursor=opaque-position`,
+      ]);
+      get.mockRestore();
+    },
+  );
 });
 
 describe('connection changes', () => {

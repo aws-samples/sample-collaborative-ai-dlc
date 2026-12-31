@@ -59,7 +59,10 @@ export interface IntentOutcomeAction {
 export interface IntentOutcomeActions {
   /** Rewind to `stageId`; the line, the button and its confirmation name that stage. */
   restartFromStage?: IntentOutcomeAction & { stageId: string };
-  /** Run the plan again from the beginning. */
+  /**
+   * Start the intent again: a platform intent runs its workflow from the
+   * beginning ("Restart workflow"), a native intent resumes its run ("Resume").
+   */
   startAgain?: IntentOutcomeAction;
   /** Re-send a recorded answer whose callback failed (`intent.resumeRequired`). */
   resume?: IntentOutcomeAction;
@@ -396,12 +399,20 @@ export function IntentOutcomeCallout({
     }),
     confirm: t('intentOutcomeCallout.restartWorkflow'),
   };
+  // A native intent has no workflow to replay: starting it again resumes its
+  // run in the workspace it has, and the wording names neither.
+  const resumeRunConfirm: Confirmation = {
+    title: t('intentOutcomeCallout.resumeThisRun'),
+    description: t('intentOutcomeCallout.theAgentStartsAgainInTheSameWorkspace', { costSentence }),
+    confirm: t('intentOutcomeCallout.resume'),
+  };
   const restartStageConfirm = (stageId: string): Confirmation => ({
     title: t('intentOutcomeCallout.restartFromValue', { value: stageName(stageId) }),
     description: t('intentOutcomeCallout.agentsRunThisStageAndEverythingAfter', { costSentence }),
     confirm: t('intentOutcomeCallout.restartFromThisStage'),
   });
-  // Restart from the stage when the caller allows it, else the whole workflow.
+  // Restart from the stage when the caller allows it, else the whole workflow,
+  // or the run of a native intent.
   const restartStage = actions.restartFromStage;
   const restartAction = () =>
     restartStage ? (
@@ -418,9 +429,9 @@ export function IntentOutcomeCallout({
         action={actions.startAgain}
         variant="default"
         icon={Play}
-        confirm={restartWorkflowConfirm}
+        confirm={native ? resumeRunConfirm : restartWorkflowConfirm}
       >
-        {t('intentOutcomeCallout.restartWorkflow')}
+        {native ? t('intentOutcomeCallout.resume') : t('intentOutcomeCallout.restartWorkflow')}
       </ActionButton>
     ) : null;
   const pullRequest = pullRequestLinks(detail)[0];

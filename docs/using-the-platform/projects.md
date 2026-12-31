@@ -31,7 +31,7 @@ On large screens the sidebar has a **My work** entry and two sections:
 - **Pinned** appears once you **Pin** a space from its row; the pin is remembered for your account in this browser.
 - **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents and its failed runs, most recent first, five at a time with **Show more**; completed and cancelled intents stay on the space page. Hover a space for its work status counts.
 
-To hide the sidebar, click the grip next to its right edge, or press **⌘B** (**Ctrl+B** on Windows and Linux). A slim strip stays on the screen edge: click it or the grip to bring the sidebar back. Drag the edge to resize the sidebar.
+To hide the sidebar, click the grip next to its right edge, or press **⌘B** (**Ctrl+B** on Windows and Linux). A slim strip stays on the screen edge: click it or the grip to bring the sidebar back. To resize the sidebar, drag the grip or the divider line it sits on, or press **←** and **→** while the grip has keyboard focus. Double-click the line to return to the default width.
 
 On narrow screens the sidebar is a drawer that offers **My work**, **Spaces**, and the intents that need you or are running. Tap the grip on the left screen edge, or swipe it towards the page, to open the drawer. The grip on the drawer's edge, a tap outside the drawer, or **Esc** closes it.
 
@@ -112,8 +112,8 @@ and do not depend on whether business roles are assigned.
 Each kind has an on/off switch and a choice of delivery channels, like personal
 notification settings. Only providers configured by a platform administrator
 appear as choices and destination cards. The page reads the provider list and
-destination fields from the API. Slack is the first supported provider; its
-channel ID belongs to the space.
+destination fields from the API. Slack and Microsoft Teams are the supported
+providers; each channel ID belongs to the space.
 
 First, a Platform Admin connects a workspace in
 [Platform Admin → Notifications → Slack](platform-settings.md#notifications).
@@ -152,6 +152,41 @@ the saved channel. The channel receives one post per event, independently of
 assigned roles and personal notification choices. New members include people
 added directly and people whose access request is approved. The app must be a
 member of the Slack channel.
+
+Once a Platform Admin has connected the bot in
+[Platform Admin → Notifications → Microsoft Teams](platform-settings.md#notifications),
+a **Microsoft Teams** card appears as well, and Microsoft Teams becomes a
+delivery choice for each kind. To find the channel ID:
+
+1. In Teams, open the menu of the channel (**⋯**) and select **Get link to channel**.
+2. In the link, find the part after `/channel/`: it begins with `19:` and ends
+   with `@thread.tacv2`; channels of older teams end with `@thread.skype`
+   instead. The address of the link depends on your Teams, for example
+   `https://teams.cloud.microsoft/...` (as Teams showed it in December 2026)
+   or `https://teams.microsoft.com/...`;
+   only the part after `/channel/` matters. In the link, `:` is written `%3A`
+   and `@` is written `%40`: replace them. For example, a link like
+   `https://teams.cloud.microsoft/l/channel/19%3Aabc123%40thread.tacv2/General?groupId=…`
+   holds the ID `19:abc123@thread.tacv2`.
+3. Enter the ID in the Microsoft Teams card and select **Save Microsoft Teams
+   channel**. The link itself and the channel name are refused.
+
+To remove the channel, clear the field and save. Disconnecting the bot, or
+Microsoft refusing its credentials or the bot itself, hides the Microsoft Teams
+choices and card; the saved choices and channel ID remain for when the bot is
+connected again.
+
+Selected gates, questions and new members start a new post in the Teams
+channel, with a short summary and an **Open in AI-DLC** button, one post per
+event. The Teams app of the bot must be installed in the team that holds the
+channel, because Teams accepts a message a bot sends on its own only in a team
+where its app is installed
+([Microsoft documentation](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
+For a private or shared channel, the app must also be added to that channel.
+Without the app, nothing appears in the channel and the space settings do not
+say why yet: ask a Platform Admin to check the logs. Personal Teams messages of
+the members are separate and do not depend on the channel of the space.
+See [Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications).
 
 ### Members
 

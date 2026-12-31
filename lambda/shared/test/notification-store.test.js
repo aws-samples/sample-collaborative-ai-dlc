@@ -92,6 +92,51 @@ describe('notification store: create', () => {
     });
   });
 
+  it('takes the time of the event as its creation time and starts its retention period there', async () => {
+    const { store } = setup();
+    const request = mention(recipient());
+
+    const { created, notification } = await store.createNotification(request, {
+      occurredAt: T0 - 3 * DAY,
+    });
+
+    expect(created).toBe(true);
+    expect(notification).toMatchObject({ createdAt: T0 - 3 * DAY, expiresAt: T0 + 27 * DAY });
+    expect(await getRawItem(tableName, notification)).toMatchObject({
+      unreadCreatedAt: T0 - 3 * DAY,
+    });
+  });
+
+  it('does not write an event whose retention period is already over', async () => {
+    const { store, client } = setup();
+    const request = mention(recipient());
+
+    const result = await store.createNotification(request, { occurredAt: T0 - 30 * DAY });
+
+    expect(result).toEqual({ created: false, expired: true, notification: null });
+    expect(client.requests).toEqual(['GetCommand']);
+    expect(
+      await getRawItem(tableName, { ...request, notificationId: deriveNotificationId(request) }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['a time that is not a number', 'yesterday'],
+    ['a time that is no time', 0],
+    ['a time that is not whole', T0 + 0.5],
+  ])('refuses %s as the time of the event before any request is sent', async (_, occurredAt) => {
+    const { store, client } = setup();
+
+    const error = await rejectionOf(store.createNotification(mention(recipient()), { occurredAt }));
+
+    expect(error).toMatchObject({
+      code: NOTIFICATION_STORE_VALIDATION_ERROR,
+      field: 'occurredAt',
+      reason: 'invalid_type',
+    });
+    expect(client.requests).toEqual([]);
+  });
+
   it('stores no optional attribute that was not supplied', async () => {
     const { store } = setup();
     const { notification } = await store.createNotification({

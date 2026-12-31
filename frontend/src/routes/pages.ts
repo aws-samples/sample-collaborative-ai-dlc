@@ -32,6 +32,7 @@ export const GitOAuthCallback = lazyWithPreload(() =>
 );
 export const JiraCallback = lazyWithPreload(() => import('@/pages/JiraCallback'));
 export const SlackCallback = lazyWithPreload(() => import('@/pages/SlackCallback'));
+export const TeamsAccountCallback = lazyWithPreload(() => import('@/pages/TeamsAccountCallback'));
 export const PlatformAdmin = lazyWithPreload(() => import('@/pages/PlatformAdmin'));
 export const ObservabilityLayout = lazyWithPreload(() => import('@/pages/ObservabilityLayout'));
 export const BlockLibrary = lazyWithPreload(() => import('@/pages/BlockLibrary'));

@@ -3813,6 +3813,66 @@ describe('WP5 — engine-gate decisions', () => {
     };
     const events = () => deps.store.appendEvent.mock.calls.map(([event]) => event);
 
+    // The failed stage's row, and what the store does when asked to move it on.
+    const stageRow = (row) => {
+      deps.store.getStage = vi.fn(async () => row);
+      deps.store.advanceStageAttempt = vi.fn(async ({ fromAttempt }) => fromAttempt + 1);
+    };
+
+    it('moves the failed stage to a new attempt before retrying it', async () => {
+      stageRow({ state: 'FAILED', attempt: 2 });
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res.ok).toBe(true);
+      expect(deps.store.getStage).toHaveBeenCalledWith('i1', expect.any(String), {
+        consistentRead: true,
+      });
+      expect(deps.store.advanceStageAttempt).toHaveBeenCalledTimes(1);
+      expect(deps.store.advanceStageAttempt).toHaveBeenCalledWith(
+        expect.objectContaining({ executionId: 'i1', fromAttempt: 2 }),
+      );
+    });
+
+    it('moves the failed stage to a new attempt on request-changes too', async () => {
+      stageRow({ state: 'FAILED' });
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': {
+          answer: { decision: 'request-changes', feedback: 'Use the fixture helper instead' },
+        },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res.ok).toBe(true);
+      expect(deps.store.advanceStageAttempt).toHaveBeenCalledTimes(1);
+      expect(deps.store.advanceStageAttempt).toHaveBeenCalledWith(
+        expect.objectContaining({ fromAttempt: 0 }),
+      );
+    });
+
+    it('does not move the stage when the retry is declined', async () => {
+      stageRow({ state: 'FAILED', attempt: 2 });
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'leave-failed' } },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      await start();
+      expect(deps.store.advanceStageAttempt).not.toHaveBeenCalled();
+    });
+
+    it('does not move a stage that is no longer FAILED', async () => {
+      stageRow({ state: 'RUNNING', attempt: 2 });
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res.ok).toBe(true);
+      expect(deps.store.advanceStageAttempt).not.toHaveBeenCalled();
+    });
+
     it('asks on a gate owned by the unit and retries the stage without halt-and-ask', async () => {
       deps.store.getHumanTask = answers({
         'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },

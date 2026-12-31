@@ -257,6 +257,9 @@ export function useYjsDocument(
         scheduleReconnect();
         return;
       }
+      if (session.userId && awareness.getLocalState()?.userId !== session.userId) {
+        awareness.setLocalStateField('userId', session.userId);
+      }
 
       let docToken;
       try {
@@ -538,11 +541,23 @@ export function useYjsDocument(
       if (awarenessTimer === null) awarenessTimer = setTimeout(sendAwareness, 50);
     };
     const awarenessHandler = () => {
+      // Every tab, reload and lingering socket has its own client id, so people
+      // are told apart by account. Names are not unique, and clients from before
+      // `userId` was published stay listed per connection.
       const users = new Map<number, AwarenessUser>();
+      const clientIdByUser = new Map<string, number>();
+      const ownUserId = awarenessProt.getLocalState()?.userId;
       awarenessProt.getStates().forEach((state, clientId) => {
-        if (clientId !== doc.clientID && state.user) {
-          users.set(clientId, { ...state.user, cursor: state.cursor, typing: state.typing });
+        if (clientId === doc.clientID || !state.user) return;
+        if (state.userId && state.userId === ownUserId) return;
+        const listed = users.get(clientIdByUser.get(state.userId) ?? clientId);
+        if (listed) {
+          listed.cursor ??= state.cursor;
+          listed.typing ||= state.typing;
+          return;
         }
+        if (state.userId) clientIdByUser.set(state.userId, clientId);
+        users.set(clientId, { ...state.user, cursor: state.cursor, typing: state.typing });
       });
       setRemoteUsers(users);
     };

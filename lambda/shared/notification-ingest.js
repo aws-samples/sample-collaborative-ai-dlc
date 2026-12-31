@@ -7,10 +7,17 @@
 //   - a recipient who is no longer a member of the space of the notification
 //     gets no record (lambda/shared/space-membership.js): a producer names
 //     the members at the time of its request, and a request can be handled
-//     much later, from the dead-letter queue for example;
+//     much later, from the dead-letter queue for example. A message that
+//     names no space is refused, as no recipient is a member of it;
 //   - a recipient who has switched the type off gets no record
 //     (lambda/shared/notification-settings.js);
-//   - a record is kept for the retention period of the platform;
+//   - a record is kept for the retention period of the platform, from the
+//     time of its event: the time the bus took the message, or the time of
+//     the occurrence for a type stored as `latest`. So a message that is
+//     handled late does not show as new. A record is never dated after it is
+//     written: mark all read would skip it until that time. The bus gives
+//     its time to the second, so it dates only the records that are stored
+//     once: two occurrences of the same second would tie on it;
 //   - the type says how its records are stored: once per source event, or as
 //     the latest occurrence of it.
 //
@@ -41,6 +48,7 @@ import {
   displayReplacementOf,
   parseNotificationMessage,
   recordRequestOf,
+  requireSpaceOf,
 } from './notification-message.js';
 import { NOTIFICATION_STORAGE, notificationTypes } from './notification-registry.js';
 import { createNotificationSettings } from './notification-settings.js';
@@ -79,6 +87,17 @@ const withoutExcerpt = ({ display, ...content }) => {
   const { excerpt: _, ...kept } = display ?? {};
   return Object.keys(kept).length > 0 ? { ...content, display: kept } : content;
 };
+
+// The time a record that is stored once is dated by: when the bus took its
+// message, or the time of the write for an event that names no time or a
+// later one.
+const latestRecordTime = (publishedAt, now) =>
+  Number.isSafeInteger(publishedAt) ? Math.min(publishedAt, now) : now;
+
+// The time of an occurrence, or `limit` when the occurrence names a later
+// one. A value that is no time is left for the store to refuse.
+const notAfter = (occurredAt, limit) =>
+  Number.isSafeInteger(occurredAt) ? Math.min(occurredAt, limit) : occurredAt;
 
 // `ddb` is a DynamoDB document client. The two tables are the notification
 // store and the notification settings; by default the ones the environment
@@ -126,11 +145,15 @@ export const createNotificationIngest = (options = {}) => {
   // `publishedAt` is the time of that event in epoch milliseconds: a message
   // that is older than NOTIFICATION_MESSAGE_FRESH_SECONDS, or that has no
   // time, is written without its excerpt.
-  // Resolves to `{ recipients, written }`: the number of people the message
-  // names and the number of them a record was written for or was stored
-  // already. A display replacement resolves to `{ recipients, replaced }`, the
+  // Resolves to `{ recipients, written, expired }`: the number of people the
+  // message names, the number of them a record was written for or was stored
+  // already, and the number of them who got no record because its retention
+  // period is over: a message handled again from the dead-letter queue after
+  // that period, for example. A display replacement resolves to
+  // `{ recipients, replaced }`, the
   // number of them whose record was changed. Throws a validation error for
-  // a value that is not a message and for a type that is not registered, a
+  // a value that is not a message, for a type that is not registered and for
+  // a message that creates records and names no space, a
   // storage failure when the settings cannot be read, the error of the
   // membership store when the members cannot be read, and a
   // NotificationIngestError when a record was not written.
@@ -141,13 +164,18 @@ export const createNotificationIngest = (options = {}) => {
         spaceId: content.projectId,
         eventType: content.eventType,
       });
-      if (destinations.length === 0) return { recipients: 1, written: 0 };
+      if (destinations.length === 0) return { recipients: 1, written: 0, expired: 0 };
       const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
-      await store.createNotification({
-        ...(fresh ? content : withoutExcerpt(content)),
-        recipientKey: spaceRecipientKey(content.projectId),
-      });
-      return { recipients: 1, written: 1 };
+      const { expired } = await store.createNotification(
+        {
+          ...(fresh ? content : withoutExcerpt(content)),
+          recipientKey: spaceRecipientKey(content.projectId),
+        },
+        { occurredAt: latestRecordTime(publishedAt, now()) },
+      );
+      return expired
+        ? { recipients: 1, written: 0, expired: 1 }
+        : { recipients: 1, written: 1, expired: 0 };
     }
     const type = types.get(content.eventType);
     if (!type) throw notificationValidationError('eventType', 'unknown_type');
@@ -163,9 +191,11 @@ export const createNotificationIngest = (options = {}) => {
       return { recipients: recipients.length, replaced };
     }
 
+    requireSpaceOf(content);
     // No time is no number, and so is not fresh.
     const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
     const stored = fresh ? content : withoutExcerpt(content);
+    const recordTime = latestRecordTime(publishedAt, now());
     // A person who was removed from the space since the request was published
     // gets no record: their records of the space were deleted with the removal.
     const members = await memberships.membersAmong(content.projectId, recipients);
@@ -173,13 +203,19 @@ export const createNotificationIngest = (options = {}) => {
       userIds: members,
       eventType: type.id,
     });
-    await writeAll(enabled, (userId) => {
+    let expired = 0;
+    await writeAll(enabled, async (userId) => {
       const request = recordRequestOf(stored, userId);
-      return type.storage === NOTIFICATION_STORAGE.LATEST
-        ? store.putLatestNotification(request)
-        : store.createNotification(request);
+      const result =
+        type.storage === NOTIFICATION_STORAGE.LATEST
+          ? await store.putLatestNotification({
+              ...request,
+              occurredAt: notAfter(request.occurredAt, now()),
+            })
+          : await store.createNotification(request, { occurredAt: recordTime });
+      if (result.expired) expired += 1;
     });
-    return { recipients: recipients.length, written: enabled.length };
+    return { recipients: recipients.length, written: enabled.length - expired, expired };
   };
 
   return { ingest };

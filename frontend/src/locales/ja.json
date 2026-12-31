@@ -480,7 +480,14 @@
     "noMatches": "一致するリポジトリがありません",
     "emailHint": "で確認済みのメインメールアドレスを設定してください。Collab はこのアドレスを使って Git コミットの作成者を識別します。",
     "recent": "最近更新されたリポジトリを {{total}} 件表示しています。",
-    "selected": "{{total}} 件選択中"
+    "selected": "{{total}} 件選択中",
+    "loadMore": "リポジトリをさらに読み込む",
+    "moreAvailable": "さらにリポジトリがあります。",
+    "noneInLoadedPages": "これまでに読み込んだページにはリポジトリが見つかりませんでした。",
+    "partialRetry": "一部のリポジトリを読み込めませんでした。再試行してください。",
+    "retryLoadingMore": "リポジトリの追加読み込みを再試行",
+    "searchGitLabHint": "3文字以上入力すると GitLab を検索します。それより短い場合は、読み込み済みのリポジトリを絞り込みます。",
+    "searchLoadedHint": "検索は読み込み済みのリポジトリを絞り込みます。残りのリポジトリを検索するには、さらに読み込んでください。"
   },
   "jira": {
     "authError": "Jira の認証に失敗しました",
@@ -1666,7 +1673,8 @@
     "couldnTSaveTheLabelChannelTry": "{{label}} チャンネルを保存できませんでした。再試行してください。",
     "yourSettingsWereSavedButCouldnT": "設定を保存しましたが再読み込みできませんでした。変更を続ける前に再読み込みしてください。",
     "thePrivateKeyIsStoredAsA": "。秘密鍵はシークレットとして保存され、表示されません。",
-    "generated": "生成"
+    "generated": "生成",
+    "enterTheDestinationForExample": "{{label}}を入力してください。例:"
   },
   "sourceControlTab": {
     "oneOAuthAppCoversRepoAccessMRs": "1 つの OAuth アプリでリポジトリ（MR）と GitLab Issues にアクセスします。",
@@ -2351,7 +2359,9 @@
   },
   "graphFilterBar": {
     "type": "種類：",
-    "clearAll": "すべて解除"
+    "clearAll": "すべて解除",
+    "showAllTypes": "すべての種類を表示",
+    "showTypes": "種類を表示"
   },
   "graphKeyboardHelp": {
     "keyboardShortcuts": "キーボードショートカット",
@@ -2365,7 +2375,16 @@
     "fitToContent": "全体を表示",
     "clearSelection": "選択を解除",
     "thisHelp": "このヘルプ",
-    "fOr": "f または /"
+    "fOr": "f または /",
+    "automaticLayout": "自動レイアウト",
+    "clearSelectionEndReplay": "選択を解除し、再生を終了",
+    "closeKeyboardShortcuts": "キーボードショートカットを閉じる",
+    "groupByType": "種類ごとにグループ化",
+    "hierarchyLayout": "階層レイアウト",
+    "navigateVisibleNodes": "表示中のノードを移動",
+    "openNodeDetails": "ノードの詳細を開く",
+    "replayHowTheGraphWasBuilt": "グラフの構築過程を再生",
+    "traceLineageOfTheOpenNode": "開いているノードの系譜をたどる"
   },
   "graphLegend": {
     "legend": "凡例"
@@ -2407,7 +2426,58 @@
     "link": "リンク",
     "openLink": "リンクを開く",
     "noDetailsAvailableYet": "詳細はまだありません",
-    "sectionSectionIndex": " · セクション {{sectionIndex}}"
+    "sectionSectionIndex": " · セクション {{sectionIndex}}",
+    "agentLabel": "エージェント",
+    "agentName": "{{agent}} エージェント",
+    "allAgents": "すべてのエージェント",
+    "answered": "回答日時",
+    "answeredBy": "回答者",
+    "appliesTo": "適用対象",
+    "author": "作成者",
+    "baseBranch": "ベースブランチ",
+    "closeNodeDetails": "ノードの詳細を閉じる",
+    "comesFromRelation": "参照元: {{relation}}: {{label}}（{{type}}）",
+    "created": "作成日時",
+    "documentId": "ドキュメント ID",
+    "entity": "エンティティ",
+    "estimate": "見積もり",
+    "excerpt": "抜粋",
+    "file": "ファイル",
+    "forLabel": "対象",
+    "gate": "ゲート",
+    "headSha": "先頭の SHA",
+    "intentId": "インテント ID",
+    "kind": "種別",
+    "layer": "レイヤー",
+    "leadsToRelation": "参照先: {{relation}}: {{label}}（{{type}}）",
+    "length": "長さ",
+    "noRelationsInThisView": "この表示には関係がありません。",
+    "openPullRequest": "プルリクエストを開く",
+    "pairedWith": "組み合わせ",
+    "path": "パス",
+    "prNumber": "PR 番号",
+    "relations": "関係",
+    "section": "セクション",
+    "sectionValue": "セクション {{sectionIndex}}",
+    "sharedTeamKnowledgeNote": "このインテントで利用できる共有チームナレッジです。利用できることは、このインテントがそのナレッジとの関係を記録したことを意味しません。",
+    "showFewer": "表示を減らす",
+    "showFullText": "全文を表示",
+    "showMoreRelations_one": "さらに {{count}} 件の関係を表示",
+    "showMoreRelations_other": "さらに {{count}} 件の関係を表示",
+    "sourceBranch": "ソースブランチ",
+    "sourceIntent": "元のインテント",
+    "stage": "ステージ",
+    "targetBranch": "ターゲットブランチ",
+    "tracedFrom": "トレース元",
+    "type": "種類",
+    "typeDetails": "{{type}}の詳細",
+    "updated": "更新日時",
+    "workUnit": "作業ユニット",
+    "acceptanceCriteriaLabel": "受け入れ基準",
+    "technicalReviewLabel": "技術レビュー",
+    "businessReviewLabel": "業務レビュー",
+    "tasksMustCompleteFirst_one": "{{count}} 件のタスクを先に完了する必要があります",
+    "tasksMustCompleteFirst_other": "{{count}} 件のタスクを先に完了する必要があります"
   },
   "graphStatsPanel": {
     "graphStatistics": "グラフ統計",
@@ -2419,7 +2489,14 @@
     "avgDegree": "平均次数",
     "hubNode": "ハブノード",
     "links": "リンク",
-    "edgeTypes": "エッジの種類"
+    "edgeTypes": "エッジの種類",
+    "avgLinks": "平均リンク数",
+    "closeStatistics": "統計を閉じる",
+    "linkTypes": "リンクの種類",
+    "linksLabel": "リンク",
+    "maxLinks": "最大リンク数",
+    "mostConnected": "最も接続が多いノード",
+    "records": "レコード"
   },
   "graphToolbar": {
     "knowledgeGraph": "ナレッジグラフ",
@@ -2434,12 +2511,23 @@
     "toggleMinimapM": "ミニマップの切り替え（m）",
     "graphStatistics": "グラフ統計",
     "graphStatisticsS": "グラフ統計（s）",
-    "searchF": "検索...（f）"
+    "searchF": "検索...（f）",
+    "automatic": "自動",
+    "chooseWhatTheGraphShows": "グラフに表示する内容とレイアウトを選びます。",
+    "drawAHullAroundRecords": "同じ種類のレコードを囲みます",
+    "filterByType": "種類で絞り込む",
+    "findANode": "ノードを検索…",
+    "layout": "レイアウト",
+    "overlays": "重ねて表示",
+    "statistics": "統計",
+    "view": "表示"
   },
   "graphZoomControls": {
     "zoomIn": "拡大",
     "zoomLevel": "ズーム倍率",
-    "zoomOut": "縮小"
+    "zoomOut": "縮小",
+    "fitToContent0": "全体を表示（0）",
+    "graphZoomControls": "グラフのズーム操作"
   },
   "graphTypes": {
     "code": "コード",
@@ -2484,7 +2572,11 @@
     "revises": "修正",
     "covers": "対象",
     "implements": "実装",
-    "exposes": "公開"
+    "exposes": "公開",
+    "phaseConversation": "会話",
+    "phaseIdeation": "アイデア出し",
+    "teamKnowledgeCount": "チームナレッジ（{{count}}）",
+    "phaseTeamKnowledge": "チームナレッジ"
   },
   "nodeStyles": {
     "knowledge": "ナレッジ",
@@ -2830,7 +2922,10 @@
     "nothingWasDelivered": " · 配信なし",
     "currentRun": "現在の",
     "integrated_one": "・全 {{count}} ユニット中 {{integrated}} ユニットを統合済み",
-    "integrated_other": "・全 {{count}} ユニット中 {{integrated}} ユニットを統合済み"
+    "integrated_other": "・全 {{count}} ユニット中 {{integrated}} ユニットを統合済み",
+    "resume": "再開",
+    "resumeThisRun": "この実行を再開しますか？",
+    "theAgentStartsAgainInTheSameWorkspace": "エージェントは同じワークスペースで再び起動し、記録済みの内容から続行します。費用が再度発生します。{{costSentence}}"
   },
   "intentPageHeader": {
     "ago": "前",
@@ -4418,7 +4513,8 @@
     "someDocument": "文書",
     "check": "チェック",
     "you": "あなた",
-    "unitWaveSeparator": "・"
+    "unitWaveSeparator": "・",
+    "runResumed": "実行を再開しました"
   },
   "trackerProviders": {
     "startASprintFromAGitHubIssue": "GitHub 課題からスプリントを開始",
@@ -4696,7 +4792,8 @@
     "itWasAnsweredValueTheIntentPage": "回答済みです{{value}}。現在の状況はインテント画面で確認できます。",
     "approvalNoun": "承認",
     "unitRestarting": "回答を受けて別のユニットが再起動中です。実行が再開すると修復できます。",
-    "detailsUnavailable": "詳細を取得できません"
+    "detailsUnavailable": "詳細を取得できません",
+    "fixTheAgentCredentialBeforeResuming": "再開する前にエージェントの認証情報を修正してください"
   },
   "jiraCallback": {
     "failedToFinalize": "確定できませんでした",
@@ -5070,7 +5167,9 @@
     "finishes_one": "作業が完了する",
     "finishes_other": "作業が完了する",
     "artifact_one": "{{count}} 成果物",
-    "artifact_other": "{{count}} 成果物"
+    "artifact_other": "{{count}} 成果物",
+    "points_one": "{{count}} ポイント",
+    "points_other": "{{count}} ポイント"
   },
   "issueTypes": {
     "Epic": "エピック",
@@ -5097,5 +5196,89 @@
   },
   "oauthCallbackShell": {
     "connected": "{{providerLabel}} に接続しました"
+  },
+  "graphLineageBar": {
+    "comesFromLeadsTo": "参照元 {{upstream}} · 参照先 {{downstream}}",
+    "noLineage": "このマップには系譜がありません",
+    "showWhatThisRecordComesFrom": "このレコードの参照元と参照先を表示（T）",
+    "traceLineage": "系譜をたどる"
+  },
+  "graphReplayBar": {
+    "beforeTheFirstRecord": "最初のレコードより前",
+    "endReplay": "再生を終了",
+    "pauseReplay": "再生を一時停止",
+    "playReplay": "再生",
+    "replay": "再生",
+    "replayFromTheStart": "最初から再生",
+    "replayHowThisGraphWasBuilt": "このグラフの構築過程を再生（R）",
+    "replayPosition": "再生位置",
+    "shownOfTotalRecords": "{{total}} 件中 {{shown}} 件のレコード"
+  },
+  "graphScene": {
+    "clickToGroup": "クリックしてグループ化",
+    "clickToShow": "クリックして表示",
+    "teamKnowledgeGroupThem": "チームナレッジ: 共有レコード {{count}} 件。グループ化する",
+    "teamKnowledgeShowThem": "チームナレッジ: 共有レコード {{count}} 件。表示する"
+  },
+  "panelEdgeHandle": {
+    "arrowKeysResize": "左右の矢印キーでパネルの幅を変更できます。",
+    "resize": "幅を変更"
+  },
+  "signInCallback": {
+    "connectionIncomplete": "{{providerLabel}} の接続が完了していません",
+    "couldNotConnect": "{{providerLabel}} に接続できませんでした。"
+  },
+  "teamsAccountCallback": {
+    "organizationMustApprove": "Microsoft Teams を接続する前に、組織によるこのアプリの承認が必要です。Microsoft の管理者に依頼してください。",
+    "signInCancelledOrNotAllowed": "Microsoft のサインインがキャンセルされたか、許可されませんでした。アカウント設定から再試行するか、Microsoft の管理者にこのアプリの承認を依頼してください。",
+    "signInLinkIncomplete": "サインインリンクが不完全です。アカウント設定から再試行してください。",
+    "signInNotCompleted": "Microsoft のサインインが完了しませんでした。アカウント設定から再試行してください。"
+  },
+  "teamsAccountCard": {
+    "connectYourMicrosoftAccount": "個人の通知に Microsoft Teams を使うには、Microsoft アカウントを接続してください。",
+    "loadingAccount": "Microsoft Teams アカウントを読み込み中",
+    "couldNotLoad": "Microsoft Teams アカウントを読み込めませんでした。",
+    "couldNotUpdate": "Microsoft Teams アカウントを更新できませんでした。",
+    "notConnectedOnPlatform": "このプラットフォームでは Microsoft Teams が接続されていません。",
+    "signInWithWorkAccount": "確認のため、職場の Microsoft アカウントでサインインしてください。",
+    "messagesArriveInChat": "メッセージは Microsoft Teams のボットとのチャットに届きます。届かない場合は、Teams の管理者にボットの Teams アプリのインストールを依頼するか、Teams で自分で追加してください。",
+    "couldNotRefresh": "Microsoft Teams アカウントを更新できませんでした。",
+    "connectMicrosoftTeams": "Microsoft Teams を接続"
+  },
+  "teamsNotificationsCard": {
+    "directoryTenantId": "ディレクトリ（テナント）ID",
+    "appClientId": "アプリ（クライアント）ID",
+    "clientSecret": "クライアントシークレット",
+    "botUsedForNotifications": "通知に使う Microsoft Teams ボットです。",
+    "loadingSettings": "Microsoft Teams の設定を読み込み中",
+    "couldNotLoad": "Microsoft Teams の設定を読み込めませんでした。",
+    "couldNotRefresh": "Microsoft Teams の設定を再読み込みできませんでした。",
+    "couldNotUpdate": "Microsoft Teams の設定を更新できませんでした。",
+    "connected": "Microsoft Teams を接続しました。",
+    "connectionWorking": "Microsoft Teams の接続は正常です。",
+    "disconnected": "Microsoft Teams を切断しました",
+    "saveAndConnect": "保存して接続",
+    "tenantId": "テナント ID",
+    "appId": "アプリ ID",
+    "clientSecretStoredSecurely": "クライアントシークレットは安全に保存されています",
+    "replaceCredentials": "認証情報を置き換える",
+    "disconnectMicrosoftTeams": "Microsoft Teams を切断しますか？",
+    "disconnectDescription": "Microsoft Teams は通知に使えなくなります。ボットの認証情報は保持されるため、再度接続できます。",
+    "registerBotWithAzure": "Azure でボットを登録",
+    "guideRegisterAppBefore": "Microsoft Entra ID で、ボット専用のアプリを",
+    "singleTenantOnly": "シングルテナントのみ",
+    "guideRegisterAppAfter": "で登録し、[証明書とシークレット] でクライアントシークレットを作成します。",
+    "guideCreateBotBefore": "種類が",
+    "singleTenant": "シングルテナント",
+    "guideCreateBotAfter": "の Azure Bot リソースを作成し、このアプリ登録を使います。[チャネル] で Microsoft Teams を追加します。",
+    "createAndInstallTeamsApp": "ボットの Teams アプリを作成してインストール",
+    "teamsAcceptsMessages": "：Teams は、このアプリがインストールされている場所でのみボットのメッセージを受け付けます。",
+    "guideCopyIdsBefore": "アプリ登録の [概要] からディレクトリ（テナント）ID とアプリケーション（クライアント）ID をコピーし、シークレットの",
+    "secretValue": "値",
+    "guideCopyIdsAfter": "（シークレット ID ではありません）をコピーして、上で保存します。",
+    "guideRedirectBefore": "各自が Microsoft アカウントを接続できるように、同じアプリ登録の [認証] を開き、",
+    "webPlatform": "Web",
+    "guideRedirectAfter": "プラットフォームを追加して、下のリダイレクト URI を追加します。",
+    "accountRedirectUri": "アカウントのリダイレクト URI"
   }
 }

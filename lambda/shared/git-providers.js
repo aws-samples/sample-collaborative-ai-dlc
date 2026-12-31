@@ -18,7 +18,11 @@
 //            exchangeCode({clientId, clientSecret, code, redirectUri?}),
 //            refreshAccessToken?({clientId, clientSecret, refreshToken}) }
 //   oauth.secretNameFor?(instance)      -> OAuth secret name (defaults to process.env[oauth.secretEnvName])
-//   listRepos(ctx)                      -> GitRepo[]
+//   listRepos(ctx)                      -> GitRepo[] (legacy discovery)
+//   listReposProgressive(ctx, {cursor?, search?}) -> {repos: GitRepo[], nextCursor: string|null}
+//       Bounded traversal under withRepositoryDiscovery; ctx.discoveryScope is
+//       the current caller/connection identity. Empty pages may have a cursor.
+//       GitHub also exposes listAppReposProgressive with installation callbacks.
 //   listBranches(ctx, repoId)           -> string[]
 //   listReposPage?(ctx, page), listBranchesPage?(ctx, repoId, page) and
 //   listIssueCommentsPage?(ctx, repoId, issue, page) -> one provider page,

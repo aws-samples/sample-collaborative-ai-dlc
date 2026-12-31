@@ -416,6 +416,11 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.github.id,
       aws_api_gateway_resource.github_auth.id,
       aws_api_gateway_resource.github_callback.id,
+      # A method's authorization is not part of any id above, and the stage
+      # serves the old setting until it is deployed again. The OAuth callbacks
+      # moved from NONE to the Cognito authorizer; the handlers answer 401
+      # without its claims, so each callback method is watched.
+      aws_api_gateway_method.github_callback_get.authorization,
       aws_api_gateway_resource.github_repos.id,
       aws_api_gateway_resource.github_status.id,
       aws_api_gateway_resource.github_disconnect.id,
@@ -437,6 +442,7 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.gitlab.id,
       aws_api_gateway_resource.gitlab_auth.id,
       aws_api_gateway_resource.gitlab_callback.id,
+      aws_api_gateway_method.gitlab_callback_get.authorization,
       aws_api_gateway_resource.gitlab_repos.id,
       aws_api_gateway_resource.gitlab_status.id,
       aws_api_gateway_resource.gitlab_disconnect.id,
@@ -542,8 +548,8 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.trackers_providers_provider_oauth_config.id,
       aws_api_gateway_resource.trackers_provider_instance.id,
       # Bump on auth-method changes too — the redeployment triggers only watch
-      # resource ids, but flipping callback auth (Cognito → NONE in #197)
-      # needs a fresh stage deploy as well.
+      # resource ids, but flipping callback auth needs a fresh stage deploy as
+      # well.
       aws_api_gateway_method.trackers_callback_provider_get.authorization,
       aws_api_gateway_resource.project_trackers.id,
       aws_api_gateway_resource.project_tracker_binding.id,
@@ -593,6 +599,7 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.azure_devops_callback.id,
       aws_api_gateway_resource.azure_devops_personal.id,
       aws_api_gateway_method.azure_devops_callback.authorization,
+      aws_api_gateway_method.azure_devops_callback_post.authorization,
       aws_api_gateway_integration.azure_devops_callback_post.id,
       aws_api_gateway_method.azure_devops_personal.authorization,
       aws_api_gateway_resource.bitbucket.id,

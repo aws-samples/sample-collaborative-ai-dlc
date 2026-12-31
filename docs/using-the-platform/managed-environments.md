@@ -103,7 +103,7 @@ definitions:
 | Tool           | Initial version | Dependency       |
 | -------------- | --------------- | ---------------- |
 | Java JDK       | `21.0.8`        | None             |
-| Go SDK         | `1.27.4`        | None             |
+| Go SDK         | `1.27.5`        | None             |
 | Rust Toolchain | `1.100.0`       | None             |
 | Apache Maven   | `3.9.16`        | Recommended Java |
 | Gradle         | `9.9.3`         | Recommended Java |

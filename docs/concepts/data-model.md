@@ -719,7 +719,7 @@ member from a space deletes the records that member has of the space.
 
 | Operation                                                                                            | Requests                                                                                     | For        |
 | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
-| `createNotification(request)`                                                                        | one conditional write; a replay adds one read                                                | writer     |
+| `createNotification(request, { occurredAt })`                                                        | one conditional write; a replay adds one read                                                | writer     |
 | `putLatestNotification(request)`                                                                     | one conditional write; a refused one adds one read                                           | writer     |
 | `replaceNotificationDisplay(replacement)`                                                            | one conditional write                                                                        | writer     |
 | `getNotification({ recipientKey, notificationId })`                                                  | one read                                                                                     | all        |
@@ -764,6 +764,13 @@ record that a newer occurrence replaced never has.
 A mention, for example, is created with `projectId`, `intentId` and
 `target = { discussionId, messageId }`.
 
+`createNotification` takes the time of the event as an option, `occurredAt` in
+epoch milliseconds: the record takes it as its `createdAt` and starts its
+retention period there. Without it, the record takes the time of the call. An
+event whose retention period is already over is not written, and the call
+resolves to `{ created: false, expired: true, notification }` with the stored
+record, or `null` when there is none.
+
 ### Latest occurrence of a source event
 
 `createNotification` stores an event once and never changes it. Some events
@@ -785,12 +792,12 @@ the only way a read notification becomes unread; no operation changes the read
 state of a record on its own.
 
 The write is one conditional `PutItem`. It is refused, and changes nothing,
-when the stored record shows the same occurrence (a replay) or a newer one.
-Occurrences are ordered by `occurredAt` and, at the same time, by
+when the stored record shows the same occurrence (a replay, whatever its
+`occurredAt`) or a newer one. Occurrences are ordered by `occurredAt` and, at the same time, by
 `occurrenceId`, so the stored record does not depend on the order in which the
 writes arrive. An expired record that time to live has not deleted yet is
 replaced; an occurrence whose own retention period is already over is not
-written.
+written, and the call resolves with `expired: true` as well.
 
 The call resolves to `{ stored: true, notification }` when the record was
 written and to `{ stored: false, notification }` when it was not, where
@@ -1059,6 +1066,11 @@ Admin, personal and space settings use this one registry and one platform state.
 Slack supports platform setup, personal account linking and space destinations.
 Personal choices require a verified account for the connected app and workspace.
 The delivery function uses these settings for personal and shared Slack messages.
+Microsoft Teams supports platform setup, personal account linking and space
+destinations. Personal choices require a Microsoft account linked through the
+app of the connected bot, in its tenant (`linkedTeamsAccount`), and Teams is
+not selected by default. The delivery function sends personal and shared
+Teams messages through the Bot Framework Connector.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
@@ -1081,22 +1093,22 @@ the sort key `sk`. It has no index or stream. TTL on `expiresAt` removes short-l
 Slack OAuth attempts; permanent settings never carry that attribute.
 `lambda/shared/notification-settings.js` owns user and space preferences and retention;
 the Slack connection store in `lambda/notification-settings` owns its provider
-configuration and OAuth attempts.
+configuration and OAuth attempts, and the Teams store there owns the bot set-up.
 Space deletion includes its settings deletion in the final membership transaction.
 
-| `pk`                       | `sk`                | Holds                                                                                                                                                                                                           |
-| -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                                                                              |
-| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`; optional `slackAccount`, `slackLinkVersion` and `slackAuthorization`. |
-| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                                                                           |
-| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                                                                             |
-| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`.                                                           |
+| `pk`                       | `sk`                | Holds                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                                                                                                                                                    |
+| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`; optional `slackAccount`, `slackLinkVersion` and `slackAuthorization`; optional `teamsAccount`, `teamsLinkVersion` and `teamsAuthorization`. |
+| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                                                                                                                                                 |
+| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                                                                                                                                                   |
+| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`.                                                                                                                                 |
 
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
 Personal and space settings and retention reads use defaults for unknown versions; Slack
-admin and account-link reads report a conflict so the connection cannot be changed using incomplete
-information.
+admin and account-link reads and Teams admin and account-link reads report a conflict so the
+connection cannot be changed using incomplete information.
 
 **What settings decide.** Settings decide whether a person gets a type of
 notification at all, and the channels it is delivered on besides the inbox. A
@@ -1119,7 +1131,7 @@ none that was left out.
 | A type of a person       | Enabled as the type says (`defaultEnabled`).                                         |
 | A channel of a type      | Selected as the channel says (`defaultSelected`).                                    |
 | A shared type in a space | Disabled.                                                                            |
-| Slack channel of a space | Empty.                                                                               |
+| Channel of a space       | Empty, for each provider.                                                            |
 
 A stored choice for a type or a channel that is no longer registered is ignored.
 A channel a person chose is in force only while it is configured.
@@ -1214,7 +1226,10 @@ of the person replaces the list with the map.
   write transaction. A provider disconnecting during a save keeps the saved
   choices; the current provider state is checked again before delivery.
   A nonempty Slack destination must be a shared channel ID (beginning with `C`
-  or `G`). Clearing it stops delivery while retaining notification choices.
+  or `G`). A nonempty Microsoft Teams destination must be a channel ID,
+  `19:` followed by up to 128 letters, digits, `-` or `_` and
+  `@thread.tacv2` or `@thread.skype`. Clearing it stops delivery while
+  retaining notification choices.
   Names, URLs, direct-message IDs and provider credentials are not accepted.
 - The space API returns only configured providers. Each provider's registration
   supplies its destination label, help text, placeholder and validation pattern
@@ -1250,12 +1265,20 @@ its own, serves the settings to the application.
 | `POST /admin/notification-settings/slack/callback`     | Same Platform Admin                    | Exchange the code and publish the workspace connection                                                     |
 | `POST /admin/notification-settings/slack/check`        | Platform Admin                         | Check the connection, refreshing expiring tokens when needed                                               |
 | `DELETE /admin/notification-settings/slack`            | Platform Admin                         | Disconnect; retain app credentials and user choices                                                        |
+| `GET /admin/notification-settings/teams`               | Platform Admin                         | Bot state, tenant and app IDs, revision, last check and issue; no secret                                   |
+| `PUT /admin/notification-settings/teams/app`           | Platform Admin                         | Store bot credentials using the expected revision, once Entra ID issued a token for them                   |
+| `POST /admin/notification-settings/teams/check`        | Platform Admin                         | Ask Entra ID for a token again and record the result; the revision stays                                   |
+| `DELETE /admin/notification-settings/teams`            | Platform Admin                         | Disconnect; retain the bot credentials                                                                     |
 | `GET /projects/{projectId}/notification-settings`      | Space member (Owner, Member or Viewer) | `{ types, channels }`: every shared kind, and configured providers with destination metadata and saved IDs |
 | `PUT /projects/{projectId}/notification-settings`      | Space Owner                            | `{ saved: true }`, after the supplied `types` and/or `channels` sections were stored; refresh with GET     |
 | `GET /users/me/notification-settings/slack`            | signed-in user                         | Workspace availability and the caller's linked account; no credentials                                     |
 | `POST /users/me/notification-settings/slack/authorize` | signed-in user                         | Sign in with Slack URL for a ten-minute, single-use attempt                                                |
 | `POST /users/me/notification-settings/slack/callback`  | same signed-in user                    | Verify the signed identity and link that account                                                           |
 | `DELETE /users/me/notification-settings/slack`         | signed-in user                         | Unlink the account and cancel pending authorization; retain notification choices                           |
+| `GET /users/me/notification-settings/teams`            | signed-in user                         | Whether the bot is connected, whether the caller's account counts, and its display name                    |
+| `POST /users/me/notification-settings/teams/authorize` | signed-in user                         | Microsoft sign-in URL for a ten-minute, single-use attempt                                                 |
+| `POST /users/me/notification-settings/teams/callback`  | same signed-in user                    | Redeem the code, verify the signed identity and link that account                                          |
+| `DELETE /users/me/notification-settings/teams`         | signed-in user                         | Unlink the account and cancel a pending sign-in; retain notification choices                               |
 
 The device routes and the two `web-push` routes are described under
 [Browser push](#browser-push).
@@ -1277,6 +1300,24 @@ replacement secret version before calling Slack. After a crash, an expired
 claim can publish that already-written version without consuming the refresh
 token again. If no replacement was durably stored, reconnect is required.
 Disconnect prevents an old worker from publishing or restoring a connection.
+
+**Teams connection.** `channels.teams` holds its state, admin revision, tenant
+ID, app (client) ID, the version of the client secret in its Secrets Manager
+secret, the last check, the issue it found and audit fields. A save asks
+Microsoft Entra ID for a Bot Framework token (client credentials, scope
+`https://api.botframework.com/.default`) first and stores nothing when Entra ID
+refuses it. Save and disconnect advance the admin revision; a check preserves
+it. A refused check marks the channel `error`; a check that cannot reach Entra
+ID keeps the state and records the issue. Delivery keeps the Bot Framework
+token in memory for the tenant, app ID and secret version it was issued for,
+until five minutes before it expires; sends that need a new token at the same
+time share one request. It marks the channel `error`, without advancing the
+revision, when Entra ID refuses the credentials (an `AADSTS` code the
+platform names, or `invalid_client` or `unauthorized_client`), the stored
+secret version is gone or unreadable, or the Bot Connector refuses the bot
+(401); any other refusal of Entra ID counts as Entra ID being unavailable,
+and a refusal for one channel or one person (403, 404) is only logged. Like Slack, the state of Teams shows in
+`GET /admin/notification-settings` without its record.
 
 OAuth state binds the administrator, expected revision and server-owned callback.
 The callback rechecks current platform-admin authorization and claims the attempt
@@ -1306,6 +1347,30 @@ Unlinking, starting another attempt or deleting the user therefore prevents a
 late callback from restoring the old link. Account links and notification
 choices survive a platform disconnect; delivery selection requires the same
 app and workspace to be connected again.
+
+**Personal Microsoft accounts.** A person connects their Microsoft account
+through the app registration of the bot, in its tenant: the authorization code
+flow at `https://login.microsoftonline.com/<tenant ID>/oauth2/v2.0/authorize`
+with `openid profile`, PKCE (S256), a nonce and the separate
+`/teams/account/callback` URL. The callback redeems the code at the token
+endpoint of the tenant with the client secret of the bot, then verifies the ID
+token's RS256 signature against the signing keys of the tenant
+(`/discovery/v2.0/keys`), the issuer `https://login.microsoftonline.com/<tenant ID>/v2.0`,
+the audience (the app ID), expiry, age, nonce, the tenant (`tid`) and a GUID
+object ID (`oid`). It never accepts an identity from the browser, and Microsoft
+error text reaches neither the answer nor the log.
+
+The person's settings item holds `teamsAccount` with the object ID, tenant ID,
+app (client) ID, a display name of up to 200 characters (the `name` claim) and
+the link time. No email, user principal name, code, access token or ID token
+is stored. `teamsAuthorization` holds at most one pending attempt, with a
+hashed state, nonce, PKCE verifier, the tenant ID, app ID and secret version
+it was started with, callback URL, expiry and version; `teamsLinkVersion`
+works like `slackLinkVersion`. A callback is refused when the administrator
+replaced the tenant, the app or the client secret after the sign-in started,
+or changed or disconnected the bot while Microsoft answered. A link counts only
+while the bot is configured with the same tenant and app; a new client secret
+for the same app keeps it.
 
 - **Person.** The personal routes act on the authenticated identity of the
   request and nothing else; no part of a request names a person.
@@ -1347,6 +1412,10 @@ The settings function also has `secretsmanager:GetSecretValue` and
 `secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
 `SLACK_ACCOUNT_REDIRECT_URI` is the canonical HTTPS account callback URL.
+It has the same two actions on the Teams secret, supplied through
+`TEAMS_APP_SECRET_ARN`. `TEAMS_ACCOUNT_REDIRECT_URI` is the canonical HTTPS
+callback URL of a Microsoft account sign-in. The delivery function has only
+`secretsmanager:GetSecretValue` on that secret, under the same variable.
 
 No data migration is needed. Existing retention and user preferences remain
 unchanged; spaces without a settings item start with every shared kind off.
@@ -1573,14 +1642,15 @@ writer does not match it.
 
 **Request.** A producer says what happened and who is to be notified:
 
-| Field                                        | Meaning                                                                                                      |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `eventType`                                  | A registered type (see [Notification types and channels](#notification-types-and-channels)).                 |
-| `sourceEventId`                              | The event the notification is about.                                                                         |
-| `recipients`                                 | The user IDs of the people to notify. Who that is, is the decision of the producer.                          |
-| `projectId`, `intentId`, `target`, `display` | Optional, as the store defines them.                                                                         |
-| `occurredAt`, `occurrenceId`                 | For a type that is stored as `latest`, and only for it: the time and the ID of this occurrence of the event. |
-| `action`                                     | Optional. `replace-display` asks for a [display replacement](#display-replacement) and for no record.        |
+| Field                           | Meaning                                                                                                      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `eventType`                     | A registered type (see [Notification types and channels](#notification-types-and-channels)).                 |
+| `sourceEventId`                 | The event the notification is about.                                                                         |
+| `recipients`                    | The user IDs of the people to notify. Who that is, is the decision of the producer.                          |
+| `projectId`                     | The space of the notification. Required, except in a display replacement.                                    |
+| `intentId`, `target`, `display` | Optional, as the store defines them.                                                                         |
+| `occurredAt`, `occurrenceId`    | For a type that is stored as `latest`, and only for it: the time and the ID of this occurrence of the event. |
+| `action`                        | Optional. `replace-display` asks for a [display replacement](#display-replacement) and for no record.        |
 
 A display replacement holds `eventType`, `sourceEventId`, `recipients` and the
 new `display`. For a type that is stored as `latest` it holds `occurrenceId` as
@@ -1607,7 +1677,8 @@ limit: it logs a warning and leaves the request open.
 
 **Writer.** For each message, the writer:
 
-1. checks the version of the message and that the type is registered;
+1. checks the version of the message, that the type is registered and that
+   the message names its space;
 2. leaves out the recipients who are no longer members of the space of the
    message (`membersAmong` of the membership store, one batch read per 100
    people): a request names the members at the time it was published, and it
@@ -1616,7 +1687,16 @@ limit: it logs a warning and leaves the request open.
    the [notification settings](#notification-settings));
 4. writes one record for each remaining recipient, with `createNotification`
    or, for a type that is stored as `latest`, with `putLatestNotification`. The
-   record is kept for the retention period of the platform.
+   record is dated by its event, but never after the write: so a message that
+   is handled late from the dead-letter queue does not show as new, and "Mark
+   all as read", which reads the unread records up to the time of the click,
+   reaches every record. A record that is stored once, and a shared record,
+   takes the time the bus took the message. The bus gives that time to the
+   second, which is enough for an event that is written once. A record of a
+   type stored as `latest` takes the time of the occurrence, in milliseconds:
+   two replies of the same second would tie on the time of the bus. The
+   record is kept for the retention period of the platform from that date; a
+   record whose period is already over is not written.
 
 Shared requests create one record under `space#<projectId>` only when a space
 destination is enabled. They use the space type registry and never enter personal
@@ -1672,8 +1752,10 @@ one time besides the concurrency of the account.
 
 **Operations.** A message that was not handled logs `NotificationIngestFailed`
 with the ID of the event, an error code, and the operation and the count of the
-records that failed. No log line holds the text of a notification, an excerpt
-or a name. The alarm
+records that failed. A message that is handled after the retention period of
+its records, from the dead-letter queue for example, writes none of them and
+logs `NotificationRecordsExpired` with the ID of the event and their count. No
+log line holds the text of a notification, an excerpt or a name. The alarm
 `<project>-notification-ingest-dead-letters-<environment>` reports a message in
 the dead-letter queue: its recipients have no notification. A message of that
 queue holds the event of the request: as its body when the bus could not hand
@@ -1735,6 +1817,10 @@ read per notification that has a channel) and sends that:
   a record of the stream of its own.
 - A record whose display content was replaced is sent as it is stored, without
   the text of the redacted message.
+- A record that has a read time is not sent: the person opened the
+  notification meanwhile.
+- A channel that the record shows as `sent` is left out: the notification
+  reached it before (see Failures).
 
 A change that is made after that read does not reach a notification that is
 already sent: a toast that is on the screen when its message is redacted stays
@@ -1755,6 +1841,37 @@ not replay delivery on other channels.
 Admin checks and delivery share token refresh through
 `lambda/shared/slack/connection.js`, using the existing revision and secret-version
 guards. Permanent token failures mark the platform connection as needing attention.
+
+**Teams channel.** Delivery uses a Bot Framework token of the connected bot and
+rereads the connection right before it sends. A personal message requires space
+membership, Teams among the person's channels for the type and a linked account
+that matches the connected bot (`linkedTeamsAccount`); the settings item is read
+with a consistent read. It opens the person's one-on-one chat with the bot
+(`POST /v3/conversations` with the object ID as the member and the tenant in
+`channelData`, before every message; the ID is not stored) and posts the
+message to it (`POST /v3/conversations/<id>/activities`). A shared message starts a new
+conversation in the space's channel. A personal record never goes to the
+space's channel, and a space record never to a person.
+
+Right before the claim, after rereading the connection, delivery computes
+the destination again and stops when it changed: another channel or none for
+the space, or a person who left the space, unlinked or no longer chose Teams.
+As for Slack, sends to the same channel or person from one function instance
+go one at a time, in order, with `TEAMS_SEND_SPACING_MS` (550 ms) after each
+attempt, and each request waits at most `TEAMS_REQUEST_TIMEOUT_MS` (5 s)
+([rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)).
+
+`delivery.teams` is claimed and recorded like `delivery.slack`. Only an
+explicit rate limit (412 or 429) within two seconds is retried, once; a rate
+limit comes before anything is posted, also when it answers the request that
+opens the chat. A 403 to a person (`TEAMS_APP_NOT_INSTALLED_FOR_PERSON`) or
+for a channel is logged and leaves the connection as it is. It usually means
+that the Teams app of the bot is missing, but an administrator or the person
+may also have blocked the bot: the log line names Microsoft's code
+(`providerCode`) when it is one of the codes Microsoft documents for these
+refusals. `InvalidBotApiHost`, a tenant in a government cloud, marks the
+channel `error` (`TEAMS_CLOUD_NOT_SUPPORTED`). Failure log lines say whether
+the destination was a `space` or a `person`, never which one.
 
 **In-app channel.** The notification is sent to the personal channel of the
 recipient on the application WebSocket. The message holds the entry the inbox
@@ -1778,7 +1895,8 @@ notification service uses as well):
 
 Delivery in the application is best effort. A person who has no application
 open gets nothing on this channel: the notification is in the inbox. The
-function records no delivery outcome for it and never changes the read state.
+function records that it was sent (see Failures), also when the person had no
+application open, and never changes the read state.
 
 **Browser push channel.** The notification is sent as one Web Push message to
 each device of the recipient (`lambda/notification-delivery/web-push.js`; see
@@ -1826,13 +1944,13 @@ asked to be tried later.
 
 A device that was not reached is logged and left: the notification is in the
 inbox. What a push service says never hands the notification back to the
-stream. The stream would deliver it again on every channel and to the devices
-that have the message, and a browser shows a notification again that the person
+stream. The stream would deliver it again to the devices that have the
+message, and a browser shows a notification again that the person
 dismissed or opened: it replaces a notification of the same ID and time only
 while that one is on the screen. For the same reason nothing fails once a
 message was sent: a device that could not be removed stays and is removed with
 a later notification. With both tries a notification takes 12 seconds at most.
-As for the in-app channel, no delivery outcome is recorded.
+As for the in-app channel, the function records that it was sent.
 
 The function works with the key pair it read last for five minutes. When the
 halves do not belong together or a device holds another public key, a pair was
@@ -1880,11 +1998,27 @@ same time, by `occurrenceId`.
 failed. A record fails when the settings, the notification, the connections,
 the devices or the key pair cannot be read. A connection that does not take
 the message fails nothing, and neither does what a push service answers. The
-stream is read again from the first record that failed, and the record is
-delivered again on all of its channels. The application shows a notification
-once, however often it arrives. A browser shows a push notification again that
-was dismissed or opened meanwhile. That is left to one case: the connections
-of the in-app channel cannot be read for a record whose push message was sent.
+stream is read again from the first record that failed: that record, and every
+record after it in the batch, which the function may have delivered already. A
+function error (a timeout) splits the batch in two and hands each half over
+again. So once the
+notification was sent in the application or as browser push, the function
+records it on the notification (`recordNotificationDelivery` with the status
+`sent` and the occurrence it sent), and a record that comes back is sent only
+on the channels without that entry; Slack claims its channel before it posts
+(see Slack channel). Each entry is one write, and the store has one more
+`MODIFY` on its stream. The event source mapping has a filter that drops it,
+and a read or a replaced display, before it reaches the function
+(`terraform/modules/api/lambda/notification-delivery-stream-filters.json`):
+only a created record and a newer occurrence invoke the function. A write
+the store refuses because the record changed (a newer occurrence replaced it, or it
+expired) is left alone. When the write fails, the notification still counts as
+delivered and
+`NotificationDeliveryNotRecorded` is logged with the channel: failing the record
+would send it again on every channel. A channel can still get a notification
+twice when its entry is missing and the record comes back: the entry could not
+be written, or the function stopped (a timeout) between the send and the write.
+The application shows a notification once, however often it arrives.
 A record that keeps failing would hold back every record after it, and a toast
 or a push notification is of use for a short time only: a record is tried
 again 3 times at most, for 5 minutes at most, and is then left out. Each
@@ -1892,6 +2026,39 @@ failure logs
 `NotificationDeliveryFailed` with the sequence number of the record and the name
 and code of the error. No log line holds the text of a notification, an excerpt,
 a name, an endpoint or a key.
+
+**Operations.** A batch of records that is left out is described in the
+dead-letter queue `<project>-notification-delivery-dlq-<environment>`: the
+shard and the range of sequence numbers, not the records. The stream keeps
+the records for 24 hours, so a message cannot be replayed later. The queue
+keeps a message for 4 days and is encrypted with the key of SQS. Its alarm
+counts the messages sent to the queue: each batch that is left out raises it
+again, and it clears by itself. Alarms, which notify `alarm_actions` like
+every alarm of the platform:
+
+| Alarm (`<project>-notification-…-<environment>`) | Raised when                                                                                                                                   |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delivery-dead-letters`                          | A message is sent to the dead-letter queue: its recipients got no toast and no push notification.                                             |
+| `delivery-failed`                                | `NotificationDeliveryFailed` is logged in 2 of 3 periods of 5 minutes: failures go on.                                                        |
+| `delivery-not-recorded`                          | `NotificationDeliveryNotRecorded` is logged: that channel may get the notification twice.                                                     |
+| `slack-failed`                                   | `NotificationSlackFailed` is logged: that Slack message is lost, and is not tried again.                                                      |
+| `slack-connection-failed`                        | `NotificationSlackConnectionFailed` is logged: the Slack connection could not be used, so that Slack message is lost, and is not tried again. |
+| `delivery-errors`                                | A whole batch failed (an error or a timeout of the function).                                                                                 |
+| `delivery-iterator-age`                          | The function is behind the stream by more than half of the age at which a record is left out (300 seconds), that is 150 seconds.              |
+
+A single `NotificationDeliveryFailed` is passing: the record is tried again
+and is often delivered then. A notification that is actually left out raises
+`delivery-dead-letters`, and a batch that fails as a whole raises
+`delivery-errors`. The log lines are counted in the namespace
+`<project>/Notifications/<environment>`.
+
+Four of the log lines with an alarm are warnings:
+`NotificationDeliveryNotRecorded`, `NotificationSlackFailed`,
+`NotificationSlackConnectionFailed` and `GatePendingNoticeNotPublished`.
+Their alarms need `powertools_log_level` at `WARN` or below: with `ERROR` or
+`CRITICAL` these lines are not written and their alarms stay quiet. `SILENT`
+quiets every alarm of a log line, the errors included. The alarms of the
+queue, the failed batches and the iterator age do not depend on the level.
 
 The function starts at the end of the stream (`LATEST`): a notification that
 was written before the function was deployed is in the inbox and is not
@@ -2018,7 +2185,19 @@ them again, as it does for a redaction. A request the checks reject is logged
 the same way with `rejected: true`, and its marker is deleted: publishing it
 again would fail again. No log line of the service holds message text, an
 excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no
-marker and publishes nothing.
+marker and publishes nothing. A `DiscussionNotificationPublishFailed` with
+`dropped: true` raises the alarm
+`<project>-notification-discussion-publish-failed-<environment>`. One with
+`dropped: false`, the requests of a redaction that a later pass publishes
+again, raises `<project>-notification-discussion-redaction-publish-failed-<environment>`
+when it is logged in 2 of 9 periods of 5 minutes: until those requests are
+published, the notification records still hold an excerpt of the redacted
+text. The pass tries them again with no limit, about 16 minutes apart (more
+while many markers are due), so the alarm stays raised while the failures go
+on and clears about 30 minutes after the last one; check the event bus of the
+platform and the logs of the discussions function. An entry of a failed step
+of the pass (`operation` `read`, `rearmMarker` or `clearMarker`) has no
+`dropped` and raises neither alarm.
 
 ### Gate notification records
 
@@ -2107,7 +2286,9 @@ function; an invocation that fails (a read, the bus) ends with an error, and
 Lambda invokes the function twice more. A notice that is given up is in the
 dead-letter queue of the intents function
 (`<project>-intents-attachment-events-dlq-<environment>`), which the function
-shares with its attachment events and which has no alarm. Handling a notice
+shares with its attachment events and its scheduled runs; the alarm
+`<project>-intents-dead-letters-<environment>` turns on while it holds a
+message. Handling a notice
 twice is safe: the request names the same source event, and the writer creates
 each record once.
 
@@ -2118,6 +2299,12 @@ checks reject is logged the same way with `rejected: true` and is not tried
 again, and a notice of a version the function does not read logs
 `GateNotificationNoticeRejected`. No log line holds a question, a prompt or a
 title. Without `NOTIFICATION_REQUEST_BUS` the orchestrator publishes no notice.
+Each of `GatePendingNoticeNotPublished`, `GateNotificationsFailed` with
+`rejected: true` and `GateNotificationNoticeRejected` raises an alarm
+(`<project>-notification-gate-notice-not-published-<environment>`,
+`-gate-notifications-failed-` and `-gate-notice-rejected-`), counted in the
+namespace `<project>/Notifications/<environment>`. A `GateNotificationsFailed`
+without `rejected: true` is tried again and does not raise it.
 
 ### Permissions
 
@@ -2145,7 +2332,8 @@ table (`dynamodb:DescribeStream`, `dynamodb:GetRecords`,
 `dynamodb:GetShardIterator` and `dynamodb:ListStreams` on the streams of the
 table) and the record of a notification it is about to send (`dynamodb:GetItem`
 on the table). It also has `dynamodb:UpdateItem` to reserve and finish Slack
-attempts. It cannot delete records or reach the indexes. It may `dynamodb:GetItem` on the notification settings table,
+attempts and to record the in-app and browser push channels a notification was
+sent on. It cannot delete records or reach the indexes. It may `dynamodb:GetItem` on the notification settings table,
 `dynamodb:Query` and `dynamodb:DeleteItem` on the items of people in that
 table (for the devices of browser push), `ssm:GetParameter` on the parameter of
 the private key of browser push, `dynamodb:Query` on the index `DocumentIdIndex`

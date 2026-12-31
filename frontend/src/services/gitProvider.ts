@@ -157,6 +157,21 @@ export interface GitRepo {
   defaultBranch: string;
 }
 
+export interface RepositoryPage {
+  repos: GitRepo[];
+  nextCursor: string | null;
+}
+
+const discoverRepos =
+  (path: string, instance?: string) =>
+  (cursor: string | null, search: string, options?: ApiGetOptions) => {
+    const params = new URLSearchParams({ pagination: 'cursor' });
+    if (instance) params.set('instance', instance);
+    if (search) params.set('q', search);
+    if (cursor) params.set('cursor', cursor);
+    return api.get<RepositoryPage | GitRepo[]>(`${path}?${params}`, options);
+  };
+
 export interface GitProviderStatus {
   connected: boolean;
   // Explicitly false when the platform OAuth app is missing or incomplete.
@@ -203,6 +218,12 @@ export const githubAppService = {
       `/github/app/repos${instance ? `?instance=${encodeURIComponent(instance)}` : ''}`,
       options,
     ),
+  discoverRepos: (
+    cursor: string | null,
+    search: string,
+    options?: ApiGetOptions,
+    instance?: string,
+  ) => discoverRepos('/github/app/repos', instance)(cursor, search, options),
 };
 
 export interface GitFile {
@@ -239,14 +260,17 @@ export interface GitComment {
 // =============================================================================
 
 export interface GitProviderService {
+  discoverRepos: (
+    cursor: string | null,
+    search: string,
+    options?: ApiGetOptions,
+  ) => Promise<RepositoryPage | GitRepo[]>;
   getAuthUrl: () => Promise<{ url: string }>;
   getStatus: () => Promise<GitProviderStatus>;
   listRepos: (options?: ApiGetOptions) => Promise<GitRepo[]>;
-  // Implemented only by providers that can search server-side (GitLab), for
-  // projects the capped `listRepos` result leaves out.
+  // Legacy search endpoint; its presence also advertises provider search (GitLab).
   searchRepos?: (q: string, options?: ApiGetOptions) => Promise<GitRepo[]>;
-  // Implemented only by providers whose repository list has more pages than
-  // one request reads (GitHub): the picker asks for each page in turn.
+  // Legacy numeric pagination for existing GitHub callers.
   listReposPage?: (
     page: number,
     options?: ApiGetOptions,
@@ -267,6 +291,7 @@ const githubConnectionService = (instance?: string): GitProviderService => {
     return `/github/${path}${params.size ? `?${params}` : ''}`;
   };
   return {
+    discoverRepos: discoverRepos('/github/repos', instance),
     getAuthUrl: () => api.get<{ url: string }>(endpoint('auth')),
     getStatus: () => api.get<GitProviderStatus>(endpoint('status')),
     listRepos: (options) => api.get<GitRepo[]>(endpoint('repos'), options),
@@ -296,11 +321,11 @@ const gitlabConnectionService = (instance?: string): GitProviderService => {
     return `/gitlab/${path}${params.size ? `?${params}` : ''}`;
   };
   return {
+    discoverRepos: discoverRepos('/gitlab/repos', instance),
     getAuthUrl: () => api.get<{ url: string }>(endpoint('auth')),
     getStatus: () => api.get<GitProviderStatus>(endpoint('status')),
     listRepos: (options) => api.get<GitRepo[]>(endpoint('repos'), options),
-    // The unfiltered list is capped server-side, so the picker also sends its
-    // search text for GitLab to match across every project the user can push to.
+    // Preserve bare-array server search for callers predating cursor discovery.
     searchRepos: (q: string, options) => api.get<GitRepo[]>(endpoint('repos', q), options),
     disconnect: () =>
       api.delete(endpoint('disconnect')).finally(() => clearGitRepositoryCache('gitlab', instance)),
@@ -316,6 +341,7 @@ export const gitlabService = gitlabConnectionService();
 // =============================================================================
 
 const oauthService = (provider: 'bitbucket' | 'azure-devops'): GitProviderService => ({
+  discoverRepos: discoverRepos(`/${provider}/repos`),
   getAuthUrl: () => api.get<{ url: string }>(`/${provider}/auth`),
   getStatus: () => api.get<GitProviderStatus>(`/${provider}/status`),
   listRepos: (options) => api.get<GitRepo[]>(`/${provider}/repos`, options),
@@ -362,8 +388,8 @@ export interface CodeCommitStatus {
 export const codecommitStatus = () => api.get<CodeCommitStatus>('/codecommit/status');
 
 export const codecommitStatusService: GitProviderService = {
-  getAuthUrl: () =>
-    Promise.reject(new Error(uiI18n.t('gitProvider.codecommitHasNoOAuthConnection'))),
+  discoverRepos: discoverRepos('/codecommit/repos'),
+  getAuthUrl: () => Promise.reject(new Error(uiI18n.t('gitProvider.codecommitHasNoOAuthConnection'))),
   getStatus: async () => {
     const status = await codecommitStatus();
     // "connected" here means "this deployment has a CodeCommit connection"; the
@@ -371,8 +397,8 @@ export const codecommitStatusService: GitProviderService = {
     return { connected: status.configured, provider: 'codecommit' };
   },
   // Lists the repositories the platform role can read in the configured region,
-  // as a bare GitRepo[] like the other providers — GitRepoSelect uses its
-  // generic path. The backend filters to readable repositories.
+  // as a bare GitRepo[] for legacy callers. Cursor discovery above uses the
+  // same access filtering while scanning a bounded number of candidates.
   listRepos: (options) => api.get<GitRepo[]>('/codecommit/repos', options),
   disconnect: () => Promise.resolve(),
 };

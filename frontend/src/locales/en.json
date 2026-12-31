@@ -480,7 +480,14 @@
     "noMatches": "No matching repositories",
     "emailHint": ". Collab uses it to attribute Git commits to you.",
     "recent": "Showing the {{total}} most recently updated repositories.",
-    "selected": "{{total}} selected"
+    "selected": "{{total}} selected",
+    "loadMore": "Load more repositories",
+    "moreAvailable": "More repositories are available.",
+    "noneInLoadedPages": "No repositories found in the pages loaded so far.",
+    "partialRetry": "Some repositories could not be loaded. Retry to continue.",
+    "retryLoadingMore": "Retry loading more repositories",
+    "searchGitLabHint": "Searches GitLab for 3 or more characters; shorter text filters loaded repositories.",
+    "searchLoadedHint": "Search filters loaded repositories. Load more to search the remaining repositories."
   },
   "jira": {
     "authError": "Failed to authorize Jira",
@@ -1666,7 +1673,8 @@
     "couldnTSaveTheLabelChannelTry": "Couldn't save the {{label}} channel. Try again.",
     "yourSettingsWereSavedButCouldnT": "Your settings were saved, but couldn't be reloaded. Reload them before making more changes.",
     "thePrivateKeyIsStoredAsA": ". The private key is stored as a secret and is not shown.",
-    "generated": "Generated"
+    "generated": "Generated",
+    "enterTheDestinationForExample": "Enter the {{label}}, for example"
   },
   "sourceControlTab": {
     "oneOAuthAppCoversRepoAccessMRs": "One OAuth app covers repo access (MRs) and the GitLab Issues tracker.",
@@ -2351,7 +2359,9 @@
   },
   "graphFilterBar": {
     "type": "Type:",
-    "clearAll": "Clear all"
+    "clearAll": "Clear all",
+    "showAllTypes": "Show all types",
+    "showTypes": "Show types"
   },
   "graphKeyboardHelp": {
     "keyboardShortcuts": "Keyboard Shortcuts",
@@ -2365,7 +2375,16 @@
     "fitToContent": "Fit to content",
     "clearSelection": "Clear selection",
     "thisHelp": "This help",
-    "fOr": "f or /"
+    "fOr": "f or /",
+    "automaticLayout": "Automatic layout",
+    "clearSelectionEndReplay": "Clear selection, end replay",
+    "closeKeyboardShortcuts": "Close keyboard shortcuts",
+    "groupByType": "Group by type",
+    "hierarchyLayout": "Hierarchy layout",
+    "navigateVisibleNodes": "Navigate visible nodes",
+    "openNodeDetails": "Open node details",
+    "replayHowTheGraphWasBuilt": "Replay how the graph was built",
+    "traceLineageOfTheOpenNode": "Trace lineage of the open node"
   },
   "graphLegend": {
     "legend": "Legend"
@@ -2407,7 +2426,58 @@
     "link": "Link",
     "openLink": "Open link",
     "noDetailsAvailableYet": "No details available yet",
-    "sectionSectionIndex": " · section {{sectionIndex}}"
+    "sectionSectionIndex": " · section {{sectionIndex}}",
+    "agentLabel": "Agent",
+    "agentName": "{{agent}} agent",
+    "allAgents": "All agents",
+    "answered": "Answered",
+    "answeredBy": "Answered by",
+    "appliesTo": "Applies to",
+    "author": "Author",
+    "baseBranch": "Base branch",
+    "closeNodeDetails": "Close node details",
+    "comesFromRelation": "Comes from: {{relation}}: {{label}} ({{type}})",
+    "created": "Created",
+    "documentId": "Document ID",
+    "entity": "Entity",
+    "estimate": "Estimate",
+    "excerpt": "Excerpt",
+    "file": "File",
+    "forLabel": "For",
+    "gate": "Gate",
+    "headSha": "Head SHA",
+    "intentId": "Intent ID",
+    "kind": "Kind",
+    "layer": "Layer",
+    "leadsToRelation": "Leads to: {{relation}}: {{label}} ({{type}})",
+    "length": "Length",
+    "noRelationsInThisView": "No relations in this view.",
+    "openPullRequest": "Open pull request",
+    "pairedWith": "Paired with",
+    "path": "Path",
+    "prNumber": "PR number",
+    "relations": "Relations",
+    "section": "Section",
+    "sectionValue": "section {{sectionIndex}}",
+    "sharedTeamKnowledgeNote": "Shared team knowledge, available to this intent. Availability does not mean the intent recorded a relationship to it.",
+    "showFewer": "Show fewer",
+    "showFullText": "Show full text",
+    "showMoreRelations_one": "Show {{count}} more relation",
+    "showMoreRelations_other": "Show {{count}} more relations",
+    "sourceBranch": "Source branch",
+    "sourceIntent": "Source intent",
+    "stage": "Stage",
+    "targetBranch": "Target branch",
+    "tracedFrom": "Traced from",
+    "type": "Type",
+    "typeDetails": "{{type}} details",
+    "updated": "Updated",
+    "workUnit": "Work unit",
+    "acceptanceCriteriaLabel": "Acceptance criteria",
+    "technicalReviewLabel": "Technical review",
+    "businessReviewLabel": "Business review",
+    "tasksMustCompleteFirst_one": "{{count}} task must complete first",
+    "tasksMustCompleteFirst_other": "{{count}} tasks must complete first"
   },
   "graphStatsPanel": {
     "graphStatistics": "Graph Statistics",
@@ -2419,7 +2489,14 @@
     "avgDegree": "Avg Degree",
     "hubNode": "Hub Node",
     "links": "links",
-    "edgeTypes": "Edge Types"
+    "edgeTypes": "Edge Types",
+    "avgLinks": "Avg links",
+    "closeStatistics": "Close statistics",
+    "linkTypes": "Link types",
+    "linksLabel": "Links",
+    "maxLinks": "Max links",
+    "mostConnected": "Most connected",
+    "records": "Records"
   },
   "graphToolbar": {
     "knowledgeGraph": "Knowledge graph",
@@ -2434,12 +2511,23 @@
     "toggleMinimapM": "Toggle minimap (m)",
     "graphStatistics": "Graph statistics",
     "graphStatisticsS": "Graph statistics (s)",
-    "searchF": "Search... (f)"
+    "searchF": "Search... (f)",
+    "automatic": "Automatic",
+    "chooseWhatTheGraphShows": "Choose what the graph shows and how it is laid out.",
+    "drawAHullAroundRecords": "Draw a hull around records of the same type",
+    "filterByType": "Filter by type",
+    "findANode": "Find a node…",
+    "layout": "Layout",
+    "overlays": "Overlays",
+    "statistics": "Statistics",
+    "view": "View"
   },
   "graphZoomControls": {
     "zoomIn": "Zoom in",
     "zoomLevel": "Zoom level",
-    "zoomOut": "Zoom out"
+    "zoomOut": "Zoom out",
+    "fitToContent0": "Fit to content (0)",
+    "graphZoomControls": "Graph zoom controls"
   },
   "graphTypes": {
     "code": "Code",
@@ -2484,7 +2572,11 @@
     "revises": "revises",
     "covers": "covers",
     "implements": "implements",
-    "exposes": "exposes"
+    "exposes": "exposes",
+    "phaseConversation": "Conversation",
+    "phaseIdeation": "Ideation",
+    "teamKnowledgeCount": "Team knowledge ({{count}})",
+    "phaseTeamKnowledge": "Team knowledge"
   },
   "nodeStyles": {
     "knowledge": "Knowledge",
@@ -2830,7 +2922,10 @@
     "nothingWasDelivered": " · nothing was delivered",
     "currentRun": "current",
     "integrated_one": " · {{integrated}} of {{count}} units integrated",
-    "integrated_other": " · {{integrated}} of {{count}} units integrated"
+    "integrated_other": " · {{integrated}} of {{count}} units integrated",
+    "resume": "Resume",
+    "resumeThisRun": "Resume this run?",
+    "theAgentStartsAgainInTheSameWorkspace": "The agent starts again in the same workspace and carries on from what it has recorded. It spends again.{{costSentence}}"
   },
   "intentPageHeader": {
     "ago": "ago",
@@ -4418,7 +4513,8 @@
     "someDocument": "a document",
     "check": "check",
     "you": "you",
-    "unitWaveSeparator": " in "
+    "unitWaveSeparator": " in ",
+    "runResumed": "Run resumed"
   },
   "trackerProviders": {
     "startASprintFromAGitHubIssue": "Start a sprint from a GitHub issue",
@@ -4696,7 +4792,8 @@
     "itWasAnsweredValueTheIntentPage": "It was answered{{value}}. The intent page shows where the work stands now.",
     "approvalNoun": "approval",
     "unitRestarting": " Another unit is restarting after an answer; repair is available once it is running again.",
-    "detailsUnavailable": "details unavailable"
+    "detailsUnavailable": "details unavailable",
+    "fixTheAgentCredentialBeforeResuming": "Fix the agent credential before resuming"
   },
   "jiraCallback": {
     "failedToFinalize": "Failed to finalize",
@@ -5070,7 +5167,9 @@
     "finishes_one": "it finishes",
     "finishes_other": "they finish",
     "artifact_one": "{{count}} artifact",
-    "artifact_other": "{{count}} artifacts"
+    "artifact_other": "{{count}} artifacts",
+    "points_one": "{{count}} point",
+    "points_other": "{{count}} points"
   },
   "issueTypes": {
     "Epic": "Epic",
@@ -5097,5 +5196,89 @@
   },
   "oauthCallbackShell": {
     "connected": "{{providerLabel}} connected"
+  },
+  "graphLineageBar": {
+    "comesFromLeadsTo": "Comes from {{upstream}} · leads to {{downstream}}",
+    "noLineage": "No lineage on this map",
+    "showWhatThisRecordComesFrom": "Show what this record comes from and leads to (T)",
+    "traceLineage": "Trace lineage"
+  },
+  "graphReplayBar": {
+    "beforeTheFirstRecord": "Before the first record",
+    "endReplay": "End replay",
+    "pauseReplay": "Pause replay",
+    "playReplay": "Play replay",
+    "replay": "Replay",
+    "replayFromTheStart": "Replay from the start",
+    "replayHowThisGraphWasBuilt": "Replay how this graph was built (R)",
+    "replayPosition": "Replay position",
+    "shownOfTotalRecords": "{{shown}} of {{total}} records"
+  },
+  "graphScene": {
+    "clickToGroup": "Click to group",
+    "clickToShow": "Click to show",
+    "teamKnowledgeGroupThem": "Team knowledge: {{count}} shared records. Group them",
+    "teamKnowledgeShowThem": "Team knowledge: {{count}} shared records. Show them"
+  },
+  "panelEdgeHandle": {
+    "arrowKeysResize": "The left and right arrow keys resize the panel.",
+    "resize": "Resize"
+  },
+  "signInCallback": {
+    "connectionIncomplete": "{{providerLabel}} connection incomplete",
+    "couldNotConnect": "Could not connect {{providerLabel}}."
+  },
+  "teamsAccountCallback": {
+    "organizationMustApprove": "Your organization has to approve this app before you can connect Microsoft Teams. Ask your Microsoft administrator.",
+    "signInCancelledOrNotAllowed": "The Microsoft sign-in was cancelled or not allowed. Try again from Account settings, or ask your Microsoft administrator to approve this app.",
+    "signInLinkIncomplete": "The sign-in link is incomplete. Try again from Account settings.",
+    "signInNotCompleted": "The Microsoft sign-in was not completed. Try again from Account settings."
+  },
+  "teamsAccountCard": {
+    "connectYourMicrosoftAccount": "Connect your Microsoft account to choose Microsoft Teams for personal notifications.",
+    "loadingAccount": "Loading Microsoft Teams account",
+    "couldNotLoad": "Couldn't load your Microsoft Teams account.",
+    "couldNotUpdate": "Could not update your Microsoft Teams account.",
+    "notConnectedOnPlatform": "Microsoft Teams is not connected on this platform.",
+    "signInWithWorkAccount": "Sign in with your work Microsoft account to verify it.",
+    "messagesArriveInChat": "Messages arrive in your chat with the bot in Microsoft Teams. If none arrive, ask your Teams administrator to install the Teams app of the bot for you, or add it yourself in Teams.",
+    "couldNotRefresh": "Couldn't refresh your Microsoft Teams account.",
+    "connectMicrosoftTeams": "Connect Microsoft Teams"
+  },
+  "teamsNotificationsCard": {
+    "directoryTenantId": "Directory (tenant) ID",
+    "appClientId": "App (client) ID",
+    "clientSecret": "Client secret",
+    "botUsedForNotifications": "Microsoft Teams bot used for notifications.",
+    "loadingSettings": "Loading Microsoft Teams settings",
+    "couldNotLoad": "Couldn't load Microsoft Teams settings.",
+    "couldNotRefresh": "Couldn't refresh Microsoft Teams settings.",
+    "couldNotUpdate": "Could not update Microsoft Teams settings.",
+    "connected": "Microsoft Teams is connected.",
+    "connectionWorking": "Microsoft Teams connection is working.",
+    "disconnected": "Microsoft Teams disconnected",
+    "saveAndConnect": "Save and connect",
+    "tenantId": "Tenant ID",
+    "appId": "App ID",
+    "clientSecretStoredSecurely": "Client secret stored securely",
+    "replaceCredentials": "Replace credentials",
+    "disconnectMicrosoftTeams": "Disconnect Microsoft Teams?",
+    "disconnectDescription": "Microsoft Teams stops being available for notifications. The bot credentials are kept, so you can connect again.",
+    "registerBotWithAzure": "Register a bot with Azure",
+    "guideRegisterAppBefore": "In Microsoft Entra ID, register an app for the bot alone with",
+    "singleTenantOnly": "Single tenant only",
+    "guideRegisterAppAfter": ", and create a client secret under Certificates & secrets.",
+    "guideCreateBotBefore": "Create an Azure Bot resource with the type",
+    "singleTenant": "Single Tenant",
+    "guideCreateBotAfter": "that uses this app registration. Under Channels, add Microsoft Teams.",
+    "createAndInstallTeamsApp": "Create and install the Teams app of the bot",
+    "teamsAcceptsMessages": ": Teams accepts the bot's messages only where this app is installed.",
+    "guideCopyIdsBefore": "Copy the Directory (tenant) ID and the Application (client) ID from the Overview of the app registration, and the",
+    "secretValue": "Value",
+    "guideCopyIdsAfter": "of the secret (not its Secret ID), then save them above.",
+    "guideRedirectBefore": "So that people can connect their Microsoft account, open Authentication in the same app registration, add the",
+    "webPlatform": "Web",
+    "guideRedirectAfter": "platform and add the redirect URI below.",
+    "accountRedirectUri": "Account redirect URI"
   }
 }

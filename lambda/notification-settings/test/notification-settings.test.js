@@ -51,6 +51,12 @@ const DEFAULT_PLATFORM = {
       description: 'Slack app used for notifications.',
       state: 'not_configured',
     },
+    {
+      id: 'teams',
+      label: 'Microsoft Teams',
+      description: 'Microsoft Teams bot used for notifications.',
+      state: 'not_configured',
+    },
   ],
 };
 
@@ -112,6 +118,7 @@ describe('notification settings service: a person', () => {
       IN_APP,
       WEB_PUSH,
       expect.objectContaining({ id: 'slack', state: 'not_configured' }),
+      expect.objectContaining({ id: 'teams', state: 'not_configured' }),
     ]);
     expect(answer.body.types).toEqual([
       expect.objectContaining({

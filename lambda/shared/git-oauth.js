@@ -70,8 +70,37 @@ const getOAuthCredentials = async (secretsClient, secretName, providerLabel) => 
   return { client_id, client_secret, ...(parsed.tenant && { tenant: parsed.tenant }) };
 };
 
+// Answer of an OAuth callback whose signed state names another account than
+// the signed-in caller. Shared by the Git providers and the Jira Cloud tracker.
+const OAUTH_ACCOUNT_MISMATCH_ERROR =
+  'This authorization was started by another account. Start the connection again.';
+
+// Answer of an OAuth callback whose state was presented before, was issued
+// before states were single-use, or was never presented in time.
+const OAUTH_STATE_USED_ERROR =
+  'This authorization was already used or has expired. Start the connection again.';
+
 /**
- * Create HMAC-signed state parameter to prevent CSRF/forgery attacks on OAuth callback.
+ * The state as the provider returned it. API Gateway decodes the query string,
+ * so a valid state passes through unchanged; one that still carries a stray
+ * percent sign is malformed and reads as no state at all.
+ * @param {unknown} state
+ * @returns {string|null}
+ */
+const decodeOAuthState = (state) => {
+  if (typeof state !== 'string') return null;
+  try {
+    return decodeURIComponent(state);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Create the HMAC-signed state parameter of an OAuth authorize URL. The
+ * signature proves that the platform issued the state for `payload.userId`;
+ * it does not prove who comes back with it. The callback must compare
+ * `userId` with its authenticated caller.
  * @param {object} payload
  * @param {string} secret
  * @returns {string}
@@ -84,18 +113,20 @@ const createSignedState = (payload, secret) => {
 
 /**
  * Verify and decode HMAC-signed state parameter.
- * @param {string} state
+ * @param {string|null} state
  * @param {string} secret
- * @returns {object|null}
+ * @returns {object|null} null for a state the platform did not sign, whatever its shape
  */
 const verifySignedState = (state, secret) => {
+  if (typeof state !== 'string') return null;
   const parts = state.split('.');
   if (parts.length !== 2) return null;
   const [data, signature] = parts;
-  const expectedSignature = crypto.createHmac('sha256', secret).update(data).digest('hex');
-  if (
-    !crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expectedSignature, 'hex'))
-  ) {
+  const provided = Buffer.from(signature, 'hex');
+  const expected = crypto.createHmac('sha256', secret).update(data).digest();
+  // timingSafeEqual throws for buffers of different lengths, and a signature
+  // that is too short, too long or not hexadecimal decodes to another length.
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
     return null;
   }
   return JSON.parse(Buffer.from(data, 'base64').toString());
@@ -131,6 +162,9 @@ const getUserId = (event) => {
 
 export {
   GIT_TOKEN_PARAM_PATTERN,
+  OAUTH_ACCOUNT_MISMATCH_ERROR,
+  OAUTH_STATE_USED_ERROR,
+  decodeOAuthState,
   validateParamName,
   getOAuthCredentials,
   createSignedState,
@@ -140,6 +174,9 @@ export {
 };
 export default {
   GIT_TOKEN_PARAM_PATTERN,
+  OAUTH_ACCOUNT_MISMATCH_ERROR,
+  OAUTH_STATE_USED_ERROR,
+  decodeOAuthState,
   validateParamName,
   getOAuthCredentials,
   createSignedState,

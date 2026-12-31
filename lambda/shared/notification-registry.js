@@ -176,7 +176,7 @@ export const defineNotificationChannel = (definition) => {
     }
     // Both the API and the generic space form use this provider-owned rule.
     try {
-      new RegExp(spaceDestination.pattern);
+      void new RegExp(spaceDestination.pattern);
     } catch (cause) {
       throw new TypeError(`Notification channel ${id}: invalid space destination pattern`, {
         cause,
@@ -333,6 +333,10 @@ export const IN_APP_CHANNEL = 'in-app';
 // registered none gets nothing on this channel.
 export const WEB_PUSH_CHANNEL = 'web-push';
 
+// Microsoft Teams: a single-tenant bot that a platform administrator sets up
+// (lambda/notification-settings/teams.js).
+export const TEAMS_CHANNEL = 'teams';
+
 // Shared-channel settings have their own kinds. They do not add entries to
 // anyone's inbox or change the person's preferences.
 export const SPACE_GATE_NOTIFICATION = 'gate.pending';
@@ -397,6 +401,25 @@ export const notificationChannels = createNotificationChannelRegistry([
         'Copy the channel ID from its details in Slack. Use an ID beginning with C or G, not a channel name or URL.',
       placeholder: 'C0123456789',
       pattern: '^[CG][A-Z0-9]{1,127}$',
+    },
+  },
+  // A Space Owner can choose a channel once a platform administrator set the
+  // bot up. A person can choose Teams once they connected their Microsoft
+  // account (linkedTeamsAccount in notification-settings.js). It is not
+  // selected for them by default: they choose it in their settings.
+  {
+    id: TEAMS_CHANNEL,
+    label: 'Microsoft Teams',
+    description: 'Microsoft Teams bot used for notifications.',
+    personalDelivery: true,
+    // Channel IDs end in @thread.tacv2, or in @thread.skype for channels of
+    // older teams; the Microsoft Graph reference shows both forms.
+    spaceDestination: {
+      label: 'Microsoft Teams channel ID',
+      description:
+        'In Teams, open the channel menu and select Get link to channel. Copy the part of the link that begins with 19: and ends with @thread.tacv2 (or @thread.skype in older teams). Replace %3A with : and %40 with @. Use the ID, not the link or the channel name.',
+      placeholder: '19:abc123@thread.tacv2',
+      pattern: '^19:[A-Za-z0-9_\\-]{1,128}@thread\\.(tacv2|skype)$',
     },
   },
 ]);

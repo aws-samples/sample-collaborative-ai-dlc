@@ -353,6 +353,12 @@ const makeWorld = ({
       world.stageRows.set(stageInstanceId, next);
       return next;
     },
+    advanceStageAttempt: async ({ stageInstanceId, fromAttempt }) => {
+      const row = world.stageRows.get(stageInstanceId);
+      if (row?.state !== 'FAILED' || Number(row.attempt ?? 0) !== fromAttempt) return null;
+      world.stageRows.set(stageInstanceId, { ...row, attempt: fromAttempt + 1 });
+      return fromAttempt + 1;
+    },
     listReceipts: async (_executionId, { stageInstanceId, attempt } = {}) =>
       world.receipts.filter(
         (receipt) =>

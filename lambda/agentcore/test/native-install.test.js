@@ -262,6 +262,8 @@ const publicUrl = (name = 'method') => `${publicServer.url}/acme/${name}.git`;
 // start of its commit.
 const at = (ref, commit, url = publicUrl()) => `${url} at ${ref} (${commit.slice(0, 8)})`;
 
+// The launch the row names when the install reads it.
+const LAUNCH = 'intent-i1-0123456789abcdef';
 const nativeMeta = (over = {}) => ({
   executionId: 'i1',
   intentId: 'i1',
@@ -269,17 +271,24 @@ const nativeMeta = (over = {}) => ({
   engine: 'native',
   status: 'RUNNING',
   repos: ['acme/app'],
+  durableExecutionName: LAUNCH,
   nativeWorkspace: { repos: [{ repo: 'acme/app', startCommit: null }] },
   nativeMethodology: { id: 'aidlc', settings: null },
   ...over,
 });
-const storeOf = (meta) => ({
-  recordNativeInstall: vi.fn(async ({ install }) => {
-    if (meta.nativeInstall) {
-      throw Object.assign(new Error('recorded'), { name: 'ConditionalCheckFailedException' });
+// The record as the real store takes it: once, and only in the launch that the
+// row names. `row` is the execution as it is now, which is `meta` unless a test
+// moves it on meanwhile.
+const storeOf = (meta, row = meta) => ({
+  recordNativeInstall: vi.fn(async ({ install, ifDurableExecutionName }) => {
+    if (
+      row.nativeInstall ||
+      (ifDurableExecutionName !== undefined && ifDurableExecutionName !== row.durableExecutionName)
+    ) {
+      throw Object.assign(new Error('refused'), { name: 'ConditionalCheckFailedException' });
     }
-    meta.nativeInstall = { ...install, installedAt: '2026-12-03T08:00:00.000Z' };
-    return meta;
+    row.nativeInstall = { ...install, installedAt: '2026-12-03T08:00:00.000Z' };
+    return row;
   }),
 });
 
@@ -360,10 +369,16 @@ describe('installMethodology', () => {
         install: { id: 'aidlc', version: '1.0.0', sources: [source] },
         reused: false,
       });
-      expect(store.recordNativeInstall).toHaveBeenCalledExactlyOnceWith({
-        executionId: 'i1',
-        install: { id: 'aidlc', version: '1.0.0', sources: [source] },
-      });
+      // With the launch in which the row was read.
+      expect(store.recordNativeInstall.mock.calls).toEqual([
+        [
+          {
+            executionId: 'i1',
+            install: { id: 'aidlc', version: '1.0.0', sources: [source] },
+            ifDurableExecutionName: LAUNCH,
+          },
+        ],
+      ]);
       // The installer of the package ran against the primary repository.
       expect(await readFile(path.join(project, 'METHOD_VERSION'), 'utf8')).toBe('1.0.0\n');
       expect(adapter.seen.built.stdout).toContain('packaged 1.0.0');
@@ -1291,6 +1306,38 @@ describe('installMethodology', () => {
       expect(store.recordNativeInstall).not.toHaveBeenCalled();
       expect(await readdir(project)).toEqual([]);
       expect(await readdir(temporary)).toEqual([]);
+    });
+
+    // The intent was resumed while this job installed: the row names another
+    // launch by now, and the setting of the space as the resume captured it.
+    // The job read the setting of before, and its install is not recorded.
+    it('is refused for a row that was launched again since the job read it, and fails the run', async () => {
+      const meta = nativeMeta();
+      const row = structuredClone(meta);
+      const store = storeOf(meta, row);
+      const adapter = fixtureAdapter({ repository: publicUrl(), ref: 'v1.0.0' });
+      const resumed = { id: 'aidlc', settings: { repository: publicUrl('fork'), ref: 'v9' } };
+      const install = vi.fn(async (context, host) => {
+        const installed = await adapter(context, host);
+        Object.assign(row, {
+          durableExecutionName: 'intent-i1-fedcba9876543210',
+          nativeMethodology: resumed,
+        });
+        return installed;
+      });
+
+      const { result } = await run(meta, install, { store });
+
+      expect(result).toEqual({
+        ok: false,
+        reason: INSTALL_REASONS.record,
+        detail: 'ConditionalCheckFailedException',
+      });
+      expect(store.recordNativeInstall).toHaveBeenCalledOnce();
+      expect(store.recordNativeInstall.mock.calls[0][0].ifDurableExecutionName).toBe(LAUNCH);
+      // The row holds the setting of the resume and no install beside it.
+      expect(row.nativeMethodology).toEqual(resumed);
+      expect(row).not.toHaveProperty('nativeInstall');
     });
 
     it('that cannot be written fails the run', async () => {

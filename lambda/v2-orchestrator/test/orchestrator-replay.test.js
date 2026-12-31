@@ -994,6 +994,12 @@ describe('WP5 sections on the real durable runner', () => {
     };
     world.deps.store.updateUnitPlanDecisions = async () => ({});
     world.deps.store.putStage = async (args) => args;
+    world.advances = [];
+    world.deps.store.getStage = async () => ({ state: 'FAILED', attempt: 2 });
+    world.deps.store.advanceStageAttempt = async (input) => {
+      world.advances.push(input);
+      return input.fromAttempt + 1;
+    };
     world.deps.store.createHumanTask = async (args) => {
       if (!world.gates.has(args.humanTaskId)) {
         world.gates.set(args.humanTaskId, { ...args, status: 'pending' });
@@ -1327,6 +1333,10 @@ describe('WP5 sections on the real durable runner', () => {
         'billing:MERGED',
       ]);
       expect(world.events.filter((t) => t === 'v2.unit.retry')).toHaveLength(1);
+      // The handler replays from the top on every later resume; the decided step
+      // is checkpointed, so the attempt advanced once.
+      expect(world.advances).toHaveLength(1);
+      expect(world.advances[0]).toMatchObject({ executionId: 'i1', fromAttempt: 2 });
       expect(world.events).not.toContain('v2.units.halt_decision');
       expect(world.statusWrites).toContain('SUCCEEDED');
       // Durable identities of the retry gate, in order: the retry path's

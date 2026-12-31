@@ -38,6 +38,8 @@ resource "aws_dynamodb_table" "sessions" {
   tags = var.tags
 }
 
+# No code has read or written this table since the first release, and no role
+# has access to it. It stays so that removing it is a separate, explicit step.
 resource "aws_dynamodb_table" "notifications" {
   name                        = "${var.project_name}-notifications-${var.environment}"
   billing_mode                = local.billing_mode

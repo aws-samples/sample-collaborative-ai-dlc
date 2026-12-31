@@ -393,11 +393,12 @@ function humanizeType(type: string): string {
 }
 
 // The events only a native run records. The install of its methodology is the
-// last part of preparing its workspace, and a run that stopped for a member
-// waits as a question does.
+// last part of preparing its workspace, a run that stopped for a member waits
+// as a question does, and a resumed run works again as a resumed stage does.
 const NATIVE_EVENT_TONES: Record<string, TimelineTone> = {
   'v2.native.installed': 'workspace',
   'v2.native.attention': 'waiting',
+  'v2.native.resumed': 'running',
 };
 
 function releaseTone(type: string): TimelineTone | null {
@@ -1216,8 +1217,8 @@ function describeWorkspaceEvent(event: IntentActivityEvent): TimelineContent | n
 
 // What a native run records beside the events it shares with a platform run.
 // The summaries are the backend's: which methodology was installed, at which
-// version and commit, and why the run needs a member. They are shown as they
-// are, so this names no methodology.
+// version and commit, why the run needs a member, and who resumed it. They are
+// shown as they are, so this names no methodology.
 function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null {
   const excerpt = boundedExcerpt(event.summary) || null;
   switch (event.type) {
@@ -1235,6 +1236,16 @@ function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null
         category: 'question',
         runLevel: true,
       };
+    case 'v2.native.resumed': {
+      // The summary is the whole line ("Run resumed by Ada Lovelace"), as it
+      // is for a cancelled run: nothing is left to say below it.
+      const summary = event.summary ?? '';
+      return {
+        label: isCleanSummary(summary) ? summary : uiI18n.t('timelineEvents.runResumed'),
+        category: 'run',
+        runLevel: true,
+      };
+    }
   }
   return null;
 }

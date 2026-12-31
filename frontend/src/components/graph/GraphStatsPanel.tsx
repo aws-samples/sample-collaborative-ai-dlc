@@ -30,29 +30,34 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
         <div className="px-3 py-2 border-b flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <BarChart3 className="h-3 w-3 text-muted-foreground" />
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <span className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
               {t('graphStatsPanel.graphStatistics')}
             </span>
           </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('graphStatsPanel.closeStatistics')}
+            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+          >
             <X className="h-3 w-3" />
           </button>
         </div>
         <CardContent className="p-3 space-y-2.5">
           <div className="grid grid-cols-2 gap-2">
-            <StatItem label={t('graphStatsPanel.nodes')} value={String(graphStats.nodeCount)} />
-            <StatItem label={t('graphStatsPanel.edges')} value={String(graphStats.edgeCount)} />
+            <StatItem label={t('graphStatsPanel.records')} value={String(graphStats.nodeCount)} />
+            <StatItem label={t('graphStatsPanel.linksLabel')} value={String(graphStats.edgeCount)} />
             <StatItem label={t('graphStatsPanel.types')} value={String(graphStats.typeCount)} />
             <StatItem label={t('graphStatsPanel.density')} value={graphStats.density} />
-            <StatItem label={t('graphStatsPanel.maxDegree')} value={String(graphStats.maxDegree)} />
-            <StatItem label={t('graphStatsPanel.avgDegree')} value={graphStats.avgDegree} />
+            <StatItem label={t('graphStatsPanel.maxLinks')} value={String(graphStats.maxDegree)} />
+            <StatItem label={t('graphStatsPanel.avgLinks')} value={graphStats.avgDegree} />
           </div>
           {graphStats.hubNode && (
             <>
               <Separator />
               <div>
-                <span className="text-[9px] uppercase font-medium text-muted-foreground tracking-wider">
-                  {t('graphStatsPanel.hubNode')}
+                <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                  {t('graphStatsPanel.mostConnected')}
                 </span>
                 <div className="flex items-center gap-1.5 mt-1">
                   <span
@@ -61,10 +66,8 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
                       backgroundColor: getNodeCfg(graphStats.hubNode.type).color,
                     }}
                   />
-                  <span className="text-[11px] font-medium truncate">
-                    {graphStats.hubNode.label}
-                  </span>
-                  <Badge variant="secondary" className="h-4 px-1 text-[8px] ml-auto shrink-0">
+                  <span className="truncate text-xs font-medium">{graphStats.hubNode.label}</span>
+                  <Badge variant="secondary" size="sm" className="ml-auto shrink-0">
                     {graphStats.hubDegree} {t('graphStatsPanel.links')}
                   </Badge>
                 </div>
@@ -73,18 +76,18 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
           )}
           <Separator />
           <div>
-            <span className="text-[9px] uppercase font-medium text-muted-foreground tracking-wider">
-              {t('graphStatsPanel.edgeTypes')}
+            <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+              {t('graphStatsPanel.linkTypes')}
             </span>
             <div className="mt-1 space-y-0.5">
               {Object.entries(graphStats.edgeLabelCounts)
                 .toSorted((a, b) => b[1] - a[1])
                 .map(([label, count]) => (
                   <div key={label} className="flex items-center justify-between">
-                    <span className="text-[10px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {EDGE_LABELS[label] || label}
                     </span>
-                    <span className="text-[10px] tabular-nums font-medium">{count}</span>
+                    <span className="text-2xs font-medium tabular-nums">{count}</span>
                   </div>
                 ))}
             </div>
@@ -98,7 +101,7 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
 function StatItem({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-md bg-muted/30 px-2 py-1.5">
-      <span className="text-[9px] uppercase text-muted-foreground/60 tracking-wider">{label}</span>
+      <span className="text-2xs uppercase tracking-wider text-muted-foreground">{label}</span>
       <p className="text-sm font-bold tabular-nums leading-none mt-0.5">{value}</p>
     </div>
   );

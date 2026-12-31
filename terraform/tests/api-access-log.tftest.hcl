@@ -108,6 +108,19 @@ run "non_prod_keeps_the_existing_format" {
     ])
     error_message = "Every Slack action, including the callback exchange, must authenticate before reaching the settings Lambda."
   }
+  assert {
+    condition = alltrue([
+      for name, method in {
+        teams_get               = "GET", teams_delete = "DELETE", teams_app = "PUT", teams_check = "POST"
+        teams_account_get       = "GET", teams_account_delete = "DELETE",
+        teams_account_authorize = "POST", teams_account_callback = "POST"
+      } :
+      aws_api_gateway_method.notification_settings[name].http_method == method &&
+      aws_api_gateway_method.notification_settings[name].authorization == "COGNITO_USER_POOLS" &&
+      aws_api_gateway_integration.notification_settings[name].uri == var.notification_settings_lambda_invoke_arn
+    ])
+    error_message = "Every Teams action, including linking a person's account, must authenticate before reaching the settings Lambda."
+  }
 }
 
 run "prod_records_the_caller_by_default" {

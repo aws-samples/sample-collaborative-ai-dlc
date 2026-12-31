@@ -1,8 +1,7 @@
 import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
-import { useEffect, useId, useMemo } from 'react';
+import { useEffect, useId, useMemo, useRef } from 'react';
 import { repoDisplayName, type GitProvider, type GitRepo } from '../services/gitProvider';
-import { MAX_LIST_ROWS } from '../services/pagination';
 import { RefreshCw } from 'lucide-react';
 import type { RepoSource } from '@/lib/gitRepositoryQueries';
 import { useGitRepositoryDiscovery } from '@/hooks/useGitRepositoryDiscovery';
@@ -15,7 +14,7 @@ import { GitConnectButton } from './GitConnectButton';
 // Where the repo list comes from: 'oauth' (default) lists the caller's own
 // repos via their personal connection; 'github-app' lists repos across the
 // platform App's installations — no personal connection needed. Every other
-// provider, CodeCommit included, uses the default per-provider listRepos path.
+// provider, CodeCommit included, uses the default per-provider discovery path.
 
 interface BaseProps {
   provider: GitProvider;
@@ -58,7 +57,15 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
     searching,
     isFetching,
     refresh,
+    loadMore,
+    canSearch,
   } = useGitRepositoryDiscovery(provider, instance, props.repoSource);
+  const scope = JSON.stringify([provider, instance, props.repoSource]);
+  const knownRepos = useRef({ scope, rows: new Map<string, GitRepo>() });
+  useEffect(() => {
+    if (knownRepos.current.scope !== scope) knownRepos.current = { scope, rows: new Map() };
+    for (const repo of repos) knownRepos.current.rows.set(repo.fullName, repo);
+  }, [scope, repos]);
   useEffect(() => {
     if (!fetching) onAuthorizationRequired?.(authorizationRequired);
   }, [fetching, authorizationRequired, onAuthorizationRequired]);
@@ -117,7 +124,11 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
       : [...props.value, repo.fullName];
     props.onChange(
       next
-        .map((fn) => repos.find((r) => r.fullName === fn))
+        .map(
+          (fn) =>
+            repos.find((r) => r.fullName === fn) ??
+            (knownRepos.current.scope === scope ? knownRepos.current.rows.get(fn) : undefined),
+        )
         .filter((r): r is GitRepo => r !== undefined),
     );
   };
@@ -151,8 +162,8 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
       <div className="max-h-60 overflow-y-auto border dark:border-gray-600 rounded divide-y dark:divide-gray-600">
         {filtered.length === 0 ? (
           <div role="status" className="px-3 py-4 text-center text-sm text-gray-500">
-            {emptyRepositoryMessage(searching, loadingMore, repos.length)}
-            {!searching && repos.length === 0 && emptyHint}
+            {emptyRepositoryMessage(searching, loadingMore, repos.length, incomplete !== null)}
+            {!searching && !loadingMore && !incomplete && repos.length === 0 && emptyHint}
           </div>
         ) : (
           filtered.map((repo) => (
@@ -182,14 +193,24 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
       )}
       {incomplete === 'capped' && (
         <p role="status" className="text-xs text-gray-500">
-          {t('git.recent', { total: MAX_LIST_ROWS.toLocaleString('en-US') })}
+          {t('git.moreAvailable')}
         </p>
       )}
       {incomplete === 'failed' && (
         <p role="alert" className="text-xs text-amber-600">
-          {t('git.partial')}
+          {t('git.partialRetry')}
         </p>
       )}
+      {incomplete && (
+        <Button type="button" variant="outline" size="sm" disabled={isFetching} onClick={loadMore}>
+          {incomplete === 'failed' ? t('git.retryLoadingMore') : t('git.loadMore')}
+        </Button>
+      )}
+      <p className="text-xs text-muted-foreground">
+        {canSearch
+          ? t('git.searchGitLabHint')
+          : t('git.searchLoadedHint')}
+      </p>
       {props.multiple && selected.size > 0 && (
         <p className="text-xs text-gray-500">{t('git.selected', { total: selected.size })}</p>
       )}
@@ -240,8 +261,14 @@ function RepositoryLoadError({
   );
 }
 
-function emptyRepositoryMessage(searching: boolean, loadingMore: boolean, repoCount: number) {
+function emptyRepositoryMessage(
+  searching: boolean,
+  loadingMore: boolean,
+  repoCount: number,
+  incomplete: boolean,
+) {
   if (searching) return uiI18n.t('git.searching');
   if (loadingMore) return uiI18n.t('git.more');
+  if (repoCount === 0 && incomplete) return uiI18n.t('git.noneInLoadedPages');
   return repoCount === 0 ? uiI18n.t('git.empty') : uiI18n.t('git.noMatches');
 }

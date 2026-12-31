@@ -10,6 +10,7 @@ describe('getBranding', () => {
     expect(getBranding()).toEqual({
       name: 'AI-DLC',
       logo: '/logo.svg',
+      logoDark: '/logo-dark.svg',
       wordmark: undefined,
       wordmarkDark: undefined,
       stylesheet: undefined,
@@ -28,6 +29,11 @@ describe('getBranding', () => {
     });
     vi.stubEnv('VITE_BRAND_FAVICON', '/branding/icon.png');
     expect(getBranding().favicon).toBe('/branding/icon.png');
+  });
+
+  it('shows a custom logo in both themes', () => {
+    vi.stubEnv('VITE_BRAND_LOGO', '/branding/logo.svg');
+    expect(getBranding().logoDark).toBeUndefined();
   });
 
   it.each([

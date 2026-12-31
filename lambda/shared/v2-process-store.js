@@ -345,32 +345,57 @@ const isCapturedMethodologyShape = (value) =>
     value.id !== '' &&
     (value.settings === null || isPlainObject(value.settings)));
 
+// The launch of an intent that was started before, and the rollback of such a
+// launch: an intent that failed, or that was never picked up, is started again.
+const isRelaunchOrItsRollback = (status, fromStatus) =>
+  (status === 'CREATED' && (fromStatus === 'FAILED' || fromStatus === 'CREATED')) ||
+  (status === 'FAILED' && fromStatus === 'CREATED');
+
 // The part of an execution update that writes `nativeMethodology`, added to
 // the clauses of that update: SET for a value, and REMOVE for null, so that a
-// row without the field is a draft that follows its space. Throws for a write
-// that is not the first launch or its rollback, and for a value of another
-// shape, before anything is sent.
+// row without the field is a draft that follows its space. An intent follows
+// its space until its methodology is installed: the first launch captures the
+// setting, and a launch that starts the intent again captures it anew while
+// the row records no install (`nativeInstall`), which that write is then
+// conditional on. From the install on the intent keeps what it was installed
+// with. Throws for a write that is no launch or rollback of one, and for a
+// value of another shape, before anything is sent.
 const writeCapturedMethodology = (
   { nativeMethodology, status, fromStatus },
-  { sets, values, removes },
+  { sets, values, removes, conditions },
 ) => {
+  const first = isFirstLaunchOrItsRollback(status, fromStatus);
   if (
-    !isFirstLaunchOrItsRollback(status, fromStatus) ||
+    (!first && !isRelaunchOrItsRollback(status, fromStatus)) ||
     !isCapturedMethodologyShape(nativeMethodology)
   ) {
     throw new Error(
-      'The methodology of a native intent can only be captured during the first conditional launch',
+      'The methodology of a native intent can only be captured during a conditional launch',
     );
   }
   if (nativeMethodology === null) {
     removes.push('nativeMethodology');
-    return;
+  } else {
+    sets.push('nativeMethodology = :nativeMethodology');
+    values[':nativeMethodology'] = {
+      id: nativeMethodology.id,
+      settings: nativeMethodology.settings,
+    };
   }
-  sets.push('nativeMethodology = :nativeMethodology');
-  values[':nativeMethodology'] = {
-    id: nativeMethodology.id,
-    settings: nativeMethodology.settings,
-  };
+  if (!first) conditions.push('attribute_not_exists(nativeInstall)');
+};
+
+// The part of an execution update that marks the work of a native intent as
+// begun: a turn ended with work of the intent in the records of its
+// methodology. The loop of the intent writes it, under its run, and nothing
+// else does; a resume reads it. Throws for any other value and for a write
+// without the run, before anything is sent.
+const writeNativeBegun = ({ nativeBegun, ifOrchestratorRunId }, { sets, values }) => {
+  if (nativeBegun !== true || !ifOrchestratorRunId) {
+    throw new Error('The work of a native intent is marked as begun by the run that owns it');
+  }
+  sets.push('nativeBegun = :nativeBegun');
+  values[':nativeBegun'] = true;
 };
 
 // ── The update of an execution row ───────────────────────────────────────────
@@ -566,9 +591,12 @@ const EXECUTION_FIELDS = [
   }),
   // The methodology a native intent is started with, `{ id, settings }`
   // (shared/native-methodology.js, which owns the rules; the store validates
-  // shape). Captured with the sandbox policy, under the same lifecycle rule.
-  // null REMOVEs it.
+  // shape). Captured with the first launch, and anew by a launch that starts
+  // the intent again while no install is recorded. null REMOVEs it.
   whenGiven('nativeMethodology', writeCapturedMethodology),
+  // The mark that the work of a native intent has begun. Only `true`, and
+  // only under the run that owns the row.
+  whenGiven('nativeBegun', writeNativeBegun),
   whenGiven('mcpServersByTier', ({ mcpServersByTier, status, fromStatus }, expr) => {
     if (status !== 'CREATED' || !fromStatus) {
       throw new Error('MCP settings can only be replaced during a conditional launch');
@@ -1251,6 +1279,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       fromStatus,
       ifOrchestratorRunId,
       ifActiveOrchestratorRunId,
+      ifOrchestratorUnclaimed = false,
+      ifDurableExecutionName = null,
     },
     { conditions, names, values },
   ) => {
@@ -1271,6 +1301,24 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     if (ifOrchestratorRunId) {
       conditions.push('orchestratorRunId = :ifOrid');
       values[':ifOrid'] = ifOrchestratorRunId;
+    }
+    // Apply the write only while the row names this durable execution as its
+    // launch. Every launch names a new one, so the loop of an earlier launch
+    // that wakes up late claims nothing and fails nothing.
+    if (ifDurableExecutionName) {
+      conditions.push('durableExecutionName = :ifDen');
+      values[':ifDen'] = ifDurableExecutionName;
+    }
+    // Apply the write only while no orchestrator run has claimed the launch
+    // the row is in: a launch clears `orchestratorStartedAt`, and the claim of
+    // a run sets it. The relaunch of a native intent that was never picked up
+    // carries it, so it does not take the intent from a loop that came after
+    // all.
+    if (ifOrchestratorUnclaimed) {
+      conditions.push(
+        '(attribute_not_exists(orchestratorStartedAt) OR attribute_type(orchestratorStartedAt, :unclaimedType))',
+      );
+      values[':unclaimedType'] = 'NULL';
     }
     if (ifActiveOrchestratorRunId) {
       const { ownsRun } = ownershipConditions({
@@ -2611,6 +2659,53 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return row ? { ...row, loopBackCount: Number(meta?.loopBackCount ?? 0) } : row;
   };
 
+  // A lane retry re-runs a FAILED stage as a new attempt. Checkpoint receipts and
+  // the bounded-repair counters are scoped to (stage, attempt), so a retry that
+  // kept the attempt would inherit every round the failed one spent. This moves
+  // the attempt on and zeroes the counters like resetStageRow, but leaves the row
+  // FAILED with its session, commits and error for the retry to read.
+  // Only a FAILED row still at `fromAttempt` (a missing attempt counts as 0)
+  // advances. Returns the new attempt, or null when the row moved on or the
+  // run no longer owns the execution.
+  const advanceStageAttempt = async ({
+    executionId,
+    stageInstanceId,
+    fromAttempt,
+    ifOrchestratorRunId = null,
+  }) => {
+    const from = Number(fromAttempt ?? 0);
+    const counterResets = STAGE_COUNTER_FIELDS.map((field) => `${field} = :zero`).join(', ');
+    const update = {
+      TableName: table(),
+      Key: stageKey(executionId, stageInstanceId),
+      UpdateExpression: `SET attempt = :next, ${counterResets}, updatedAt = :ts`,
+      ConditionExpression:
+        'attribute_exists(pk) AND #state = :failed AND ' +
+        (from === 0 ? '(attribute_not_exists(attempt) OR attempt = :from)' : 'attempt = :from'),
+      ExpressionAttributeNames: { '#state': 'state' },
+      ExpressionAttributeValues: {
+        ':next': from + 1,
+        ':from': from,
+        ':failed': 'FAILED',
+        ':zero': 0,
+        ':ts': now(),
+      },
+    };
+    try {
+      if (ifOrchestratorRunId) await updateForRun(executionId, ifOrchestratorRunId, update);
+      else await ddb.send(new UpdateCommand(update));
+      return from + 1;
+    } catch (error) {
+      if (
+        error?.name === 'ConditionalCheckFailedException' ||
+        error?.name === 'TransactionCanceledException'
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  };
+
   // The loop-back decision whose artifact archive this stage instance completed.
   // Stamped by the target's re-run AFTER the archive succeeded, so a retry that
   // follows a partial archive re-archives (every write in
@@ -3504,12 +3599,27 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // named a commit. The record is the mark that the install is complete:
   // prepare installs when it is absent and touches nothing when it is present,
   // so it is written once. The install comes after the checkouts, so the row
-  // must already hold `nativeWorkspace`. Refused with
-  // ConditionalCheckFailedException when the execution is missing, is not
-  // native, has no `nativeWorkspace`, or already has the record.
-  const recordNativeInstall = async ({ executionId, install }) => {
+  // must already hold `nativeWorkspace`.
+  //
+  // `ifDurableExecutionName` is the launch in which the caller read the
+  // setting it installed. A launch that starts the intent again names a new
+  // durable execution on the row, and captures the setting of the space anew
+  // while no install is recorded (writeCapturedMethodology). So the record is
+  // refused once the row names another launch, in the same write: an install
+  // of the setting from before never lands beside a setting captured since.
+  //
+  // Refused with ConditionalCheckFailedException when the execution is
+  // missing, is not native, has no `nativeWorkspace`, already has the record,
+  // or is no longer in that launch.
+  const recordNativeInstall = async ({ executionId, install, ifDurableExecutionName }) => {
     if (!hasOnlyKeys(install, NATIVE_INSTALL_KEYS)) {
       throw new Error('install must be { id, version, sources } and nothing else');
+    }
+    if (
+      ifDurableExecutionName !== undefined &&
+      (typeof ifDurableExecutionName !== 'string' || !ifDurableExecutionName)
+    ) {
+      throw new Error('ifDurableExecutionName must be a non-empty string or absent');
     }
     const { id, version, sources } = install;
     if (typeof id !== 'string' || !NATIVE_INSTALL_LIMITS.id.test(id)) {
@@ -3572,12 +3682,14 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         Key: executionMetaKey(executionId),
         UpdateExpression: 'SET nativeInstall = :install, updatedAt = :ts',
         ConditionExpression:
-          'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeWorkspace) AND attribute_not_exists(nativeInstall)',
+          'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeWorkspace) AND attribute_not_exists(nativeInstall)' +
+          (ifDurableExecutionName === undefined ? '' : ' AND durableExecutionName = :launch'),
         ExpressionAttributeNames: { '#engine': 'engine' },
         ExpressionAttributeValues: {
           ':install': { id, version, sources: recorded, installedAt: ts },
           ':native': NATIVE_ENGINE,
           ':ts': ts,
+          ...(ifDurableExecutionName === undefined ? {} : { ':launch': ifDurableExecutionName }),
         },
         ReturnValues: 'ALL_NEW',
       }),
@@ -4866,6 +4978,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     markSteeringConsumed,
     supersedeSteering,
     resetStageRow,
+    advanceStageAttempt,
     markLoopBackArchived,
     setLoopBackRecommendation,
     setCommitDescription,

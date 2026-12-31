@@ -1,92 +1,84 @@
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import type { AwarenessUser } from '@/hooks/useYjsDocument';
 import { cn } from '@/lib/utils';
-
-// Colors for presence avatars (deterministic based on user ID)
-const PRESENCE_COLORS = [
-  'bg-blue-500',
-  'bg-green-500',
-  'bg-purple-500',
-  'bg-pink-500',
-  'bg-amber-500',
-  'bg-cyan-500',
-  'bg-rose-500',
-  'bg-ring',
-];
-
-interface PresenceUser {
-  userId: string;
-  displayName: string;
-  activity?: string;
-}
+import { generateColor } from '@/utils/colors';
 
 interface PresenceAvatarsProps {
-  users?: PresenceUser[];
+  /** The other people in a shared document, keyed by their awareness client id. */
+  users?: ReadonlyMap<number, AwarenessUser>;
   maxVisible?: number;
+  className?: string;
 }
 
-export function PresenceAvatars({ users = [], maxVisible = 4 }: PresenceAvatarsProps) {
-  if (users.length === 0) return null;
+const displayName = (user: AwarenessUser) => user.name || 'Anonymous';
 
-  const visible = users.slice(0, maxVisible);
-  const overflow = users.length - maxVisible;
+/** Who else is here: one colored initial per person, named on hover or focus. */
+export function PresenceAvatars({ users, maxVisible = 5, className }: PresenceAvatarsProps) {
+  if (!users?.size) return null;
+
+  const everyone = [...users];
+  const visible = everyone.slice(0, maxVisible);
+  const hiddenNames = everyone
+    .slice(maxVisible)
+    .map(([, user]) => displayName(user))
+    .join(', ');
 
   return (
-    <div className="flex items-center -space-x-1.5">
-      {visible.map((user) => {
-        const colorIndex = hashCode(user.userId) % PRESENCE_COLORS.length;
-        const initials = user.displayName
-          .split(' ')
-          .map((n) => n[0])
-          .join('')
-          .toUpperCase()
-          .slice(0, 2);
-
-        return (
-          <Tooltip key={user.userId}>
-            <TooltipTrigger>
-              <Avatar className="h-6 w-6 border-2 border-background">
-                <AvatarFallback
-                  className={cn('text-2xs text-white font-medium', PRESENCE_COLORS[colorIndex])}
-                >
-                  {initials}
-                </AvatarFallback>
-              </Avatar>
-            </TooltipTrigger>
-            <TooltipContent>
-              <p className="font-medium">{user.displayName}</p>
-              {user.activity && <p className="text-xs text-muted-foreground">{user.activity}</p>}
-            </TooltipContent>
-          </Tooltip>
-        );
-      })}
-      {overflow > 0 && (
-        <Tooltip>
-          <TooltipTrigger>
-            <Avatar className="h-6 w-6 border-2 border-background">
-              <AvatarFallback className="text-2xs bg-muted text-muted-foreground">
-                +{overflow}
-              </AvatarFallback>
-            </Avatar>
-          </TooltipTrigger>
-          <TooltipContent>
-            {users
-              .slice(maxVisible)
-              .map((u) => u.displayName)
-              .join(', ')}
-          </TooltipContent>
-        </Tooltip>
-      )}
-    </div>
+    <TooltipProvider delayDuration={200}>
+      <div className={cn('flex shrink-0 items-center gap-1', className)}>
+        {visible.map(([clientId, user]) => {
+          const name = displayName(user);
+          return (
+            <PresenceAvatar
+              key={clientId}
+              label={name}
+              text={name.charAt(0).toUpperCase()}
+              className="font-medium text-white"
+              color={user.color || generateColor(name)}
+            />
+          );
+        })}
+        {hiddenNames && (
+          <PresenceAvatar
+            label={hiddenNames}
+            text={`+${everyone.length - maxVisible}`}
+            className="bg-muted text-muted-foreground"
+          />
+        )}
+      </div>
+    </TooltipProvider>
   );
 }
 
-function hashCode(str: string): number {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0;
-  }
-  return Math.abs(hash);
+function PresenceAvatar({
+  label,
+  text,
+  color,
+  className,
+}: {
+  label: string;
+  text: string;
+  color?: string;
+  className: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        type="button"
+        aria-label={label}
+        className="cursor-default rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Avatar className="h-5 w-5">
+          <AvatarFallback
+            className={cn('text-2xs', className)}
+            style={color ? { backgroundColor: color } : undefined}
+          >
+            {text}
+          </AvatarFallback>
+        </Avatar>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs break-words">{label}</TooltipContent>
+    </Tooltip>
+  );
 }

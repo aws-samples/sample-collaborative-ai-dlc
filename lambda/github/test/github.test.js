@@ -79,8 +79,11 @@ const mockFetch = (responses = []) => {
   return mock;
 };
 
+// A state as the handler signs it. Its nonce has no record here: a delete on
+// the mocked table always succeeds, so the state counts as unused. One-time
+// use is covered in lambda/shared/test/git-handler-callback.test.js.
 const createSignedState = (payload, secret) => {
-  const data = Buffer.from(JSON.stringify(payload)).toString('base64');
+  const data = Buffer.from(JSON.stringify({ nonce: 'test-nonce', ...payload })).toString('base64');
   const hmac = crypto.createHmac('sha256', secret).update(data).digest('hex');
   return `${data}.${hmac}`;
 };
@@ -136,7 +139,10 @@ describe('github handler', () => {
         state: consent.searchParams.get('state'),
       });
       expect(JSON.parse(callback.body)).toEqual({ success: true, instance });
-      const row = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item;
+      // Besides the connection, the table gets the record of the state's nonce
+      // at consent and loses it at the callback.
+      const row = ddbMock.commandCalls(PutCommand, { Item: { userId: USER_ID } })[0].args[0].input
+        .Item;
       expect(row).toMatchObject({
         userId: USER_ID,
         providerInstance: `github#${instance}`,
@@ -163,60 +169,72 @@ describe('github handler', () => {
       expect(ssmMock).toHaveReceivedCommandWith(DeleteParameterCommand, {
         Name: row.parameterName,
       });
-      expect(ddbMock).toHaveReceivedCommandTimes(DeleteCommand, 1);
+      expect(ddbMock.commandCalls(DeleteCommand, { Key: { userId: USER_ID } })).toHaveLength(1);
       expect(ddbMock).toHaveReceivedCommandWith(DeleteCommand, {
         Key: { userId: USER_ID, providerInstance: row.providerInstance },
       });
     });
 
-    it('keeps same-name public and self-managed projects and tokens independent across disconnect', async () => {
-      const userPrefix = `/${SSM_PREFIX}/${USER_ID}`;
-      const rows = new Map(
-        ['public', instance].map((host) => [
-          `github#${host}`,
-          {
-            userId: USER_ID,
-            provider: 'github',
-            parameterName: `${userPrefix}/${host === 'public' ? 'github' : 'github-private'}`,
-            ...(host === 'public' ? {} : { instance }),
-          },
-        ]),
-      );
-      ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: rows.get(Key.providerInstance) }));
-      ddbMock.on(DeleteCommand).callsFake(({ Key }) => {
-        rows.delete(Key.providerInstance);
-        return {};
-      });
-      ssmMock.on(GetParameterCommand).callsFake(({ Name }) => ({
-        Parameter: {
-          Value: JSON.stringify({
-            accessToken: Name.endsWith('-private') ? 'private-token' : 'public-token',
-          }),
-        },
-      }));
-      const fetch = mockFetch([{ body: [{ id: 1, full_name: 'group/repo' }] }]);
-      const handler = await loadHandler();
-      const list = async (params) =>
-        JSON.parse(
-          (await handler(makeEvent('GET', '/github/repos', { queryStringParameters: params })))
-            .body,
+    it.each([undefined, 'cursor'])(
+      'keeps same-name public and self-managed projects and tokens independent across disconnect (%s)',
+      async (pagination) => {
+        const userPrefix = `/${SSM_PREFIX}/${USER_ID}`;
+        const rows = new Map(
+          ['public', instance].map((host) => [
+            `github#${host}`,
+            {
+              userId: USER_ID,
+              provider: 'github',
+              parameterName: `${userPrefix}/${host === 'public' ? 'github' : 'github-private'}`,
+              ...(host === 'public' ? {} : { instance }),
+            },
+          ]),
         );
-      expect((await list({ instance }))[0].fullName).toBe(`github:${instance}/group/repo`);
-      await handler(
-        makeEvent('DELETE', '/github/disconnect', { queryStringParameters: { instance } }),
-      );
-      expect(rows.has(`github#${instance}`)).toBe(false);
-      expect((await list({}))[0].fullName).toBe('group/repo');
-      expect(
-        fetch.mock.calls.map(([url, options]) => [
-          new URL(url).host,
-          options.headers.Authorization,
-        ]),
-      ).toEqual([
-        [instance, 'Bearer private-token'],
-        ['api.github.com', 'Bearer public-token'],
-      ]);
-    });
+        ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: rows.get(Key.providerInstance) }));
+        ddbMock.on(DeleteCommand).callsFake(({ Key }) => {
+          rows.delete(Key.providerInstance);
+          return {};
+        });
+        ssmMock.on(GetParameterCommand).callsFake(({ Name }) => ({
+          Parameter: {
+            Value: JSON.stringify({
+              accessToken: Name.endsWith('-private') ? 'private-token' : 'public-token',
+            }),
+          },
+        }));
+        const fetch = mockFetch([{ body: [{ id: 1, full_name: 'group/repo' }] }]);
+        const handler = await loadHandler();
+        const list = async (params) =>
+          JSON.parse(
+            (
+              await handler(
+                makeEvent('GET', '/github/repos', {
+                  queryStringParameters: { ...params, pagination },
+                }),
+              )
+            ).body,
+          );
+        const privateResult = await list({ instance });
+        expect((pagination ? privateResult.repos : privateResult)[0].fullName).toBe(
+          `github:${instance}/group/repo`,
+        );
+        await handler(
+          makeEvent('DELETE', '/github/disconnect', { queryStringParameters: { instance } }),
+        );
+        expect(rows.has(`github#${instance}`)).toBe(false);
+        const publicResult = await list({});
+        expect((pagination ? publicResult.repos : publicResult)[0].fullName).toBe('group/repo');
+        expect(
+          fetch.mock.calls.map(([url, options]) => [
+            new URL(url).host,
+            options.headers.Authorization,
+          ]),
+        ).toEqual([
+          [instance, 'Bearer private-token'],
+          ['api.github.com', 'Bearer public-token'],
+        ]);
+      },
+    );
 
     it('rejects unknown hosts before a secret read and tampered state before token exchange', async () => {
       const handler = await loadHandler();
@@ -275,6 +293,48 @@ describe('github handler', () => {
   });
 
   describe('getOAuthCredentials', () => {
+    it('opts into scoped cursors without changing numeric or bare-array callers', async () => {
+      mockGitConnection();
+      mockResolveGitToken();
+      const fetch = mockFetch([
+        {
+          body: [{ id: 1, name: 'one', full_name: 'org/one' }],
+          headers: { link: '<next>; rel="next"' },
+        },
+      ]);
+      const handler = await loadHandler();
+      const query = { pagination: 'cursor' };
+      const first = await handler(
+        makeEvent('GET', '/github/repos', { queryStringParameters: query }),
+      );
+      const result = JSON.parse(first.body);
+      expect(first.statusCode).toBe(200);
+      expect(result).toMatchObject({
+        repos: [{ fullName: 'org/one' }],
+        nextCursor: expect.any(String),
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+      const next = await handler(
+        makeEvent('GET', '/github/repos', {
+          queryStringParameters: { ...query, cursor: result.nextCursor },
+        }),
+      );
+      expect(next.statusCode).toBe(200);
+      expect(fetch.mock.calls[1][0]).toContain('page=2');
+      const denied = await handler(
+        makeEvent('GET', '/github/repos', { authorizer: {}, queryStringParameters: query }),
+      );
+      expect(denied.statusCode).toBe(401);
+      const invalid = await handler(
+        makeEvent('GET', '/github/repos', {
+          queryStringParameters: { ...query, cursor: 'malformed' },
+        }),
+      );
+      expect(invalid.statusCode).toBe(400);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it('throws OAuthNotConfiguredError on ResourceNotFoundException', async () => {
       const err = new Error('Not found');
       err.name = 'ResourceNotFoundException';
@@ -489,6 +549,30 @@ describe('github handler', () => {
 
       expect(res.statusCode).toBe(400);
       expect(JSON.parse(res.body).error).toBe('Missing state parameter');
+    });
+
+    // An authorize URL can be passed on: the person who approves at GitHub
+    // and comes back with a code is then not the account in the state.
+    it.each([
+      ['a caller without a session', {}, 401],
+      ['another account than the state names', { claims: { sub: 'user-456' } }, 403],
+    ])('refuses %s and redeems no code', async (_case, authorizer, status) => {
+      mockOAuthSecret();
+      const fetchMock = mockFetch([{ body: { access_token: 'ghp_new', token_type: 'bearer' } }]);
+      const state = createSignedState({ userId: USER_ID, ts: Date.now() }, CLIENT_SECRET);
+
+      const handler = await loadHandler();
+      const res = await handler(
+        makeEvent('GET', '/github/callback', {
+          authorizer,
+          queryStringParameters: { code: 'valid-code', state },
+        }),
+      );
+
+      expect(res.statusCode).toBe(status);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
     });
 
     it('rejects state older than 10 minutes', async () => {

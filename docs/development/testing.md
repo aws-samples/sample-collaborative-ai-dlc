@@ -9,7 +9,8 @@ workload measurements, see [Yjs operations](yjs-operations.md#reproducible-valid
 ## Slack connection
 
 Use a separate workspace to test the admin connection without changing your
-team's app. A [free Slack workspace](https://slack.com/get-started#/createnew)
+team's app. A free Slack workspace
+([create one](https://slack.com/help/articles/206845317-Create-a-Slack-workspace))
 supports this test; the free plan allows ten custom or third-party apps. Its
 creator becomes the Workspace Primary Owner.
 
@@ -122,6 +123,69 @@ They do not prove delivery to a real Slack workspace.
 
 After testing, disconnect the platform and uninstall the test app. Do not put
 credentials or authorization codes in test reports.
+
+## Microsoft Teams account
+
+Use a test tenant with a single-tenant bot connected as described in
+[Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications),
+and a second tenant with one user who is not a guest in the first.
+
+1. Register `https://<your-platform-host>/teams/account/callback` as a **Web**
+   redirect URI in the app registration of the bot.
+2. Sign in as an ordinary member and open **Account settings**. The Microsoft
+   Teams card must show **Not linked** and offer **Connect Microsoft Teams**.
+   Connect, pick your account in the Microsoft account picker, and confirm
+   that the card shows your name and **Linked**.
+3. Connect again and sign in with the user of the second tenant. Microsoft must
+   refuse the sign-in or the platform must answer that the account could not
+   be verified; the previous link must stay.
+4. Unlink. The card must show **Not linked**, and your notification choices
+   must be unchanged.
+5. Link again, then replace the credentials in Platform Admin with another
+   app or tenant. The card must show **Not linked** until you connect again.
+
+Automated tests use real signature verification with generated signing keys,
+DynamoDB Local and mocked Microsoft HTTP responses. They do not prove the
+consent and sign-in flow of a real tenant. Do not put authorization codes or
+tokens in test reports.
+
+## Microsoft Teams delivery
+
+Use the test tenant of the account test, with the Teams app of the bot
+created as described in
+[Set up the Microsoft side](../getting-started/setup.md#set-up-the-microsoft-side).
+To test delivery in the deployed environment:
+
+1. Add the app to a test team, save one of its channel IDs for a space, and
+   enable Gates, Questions and New space members for Teams. Run an intent
+   until it reaches a gate. Expect one new post in the channel, with an
+   **Open in AI-DLC** button that opens the gate.
+2. Install the app for a linked member, choose Microsoft Teams for Mentions
+   and mention them in an intent discussion. Expect one message in their chat
+   with the bot. Clearing the Teams checkbox must stop only that channel.
+3. Save a channel of a team without the app and produce an event. Nothing must
+   appear, and the delivery logs must show `NotificationTeamsFailed` with the
+   code `TEAMS_APP_NOT_IN_TEAM` and `destination: "space"`, with no token,
+   channel ID or message content. Other channels must keep working.
+4. Mention a linked member for whom the app is not installed. Expect
+   `NotificationTeamsFailed` with `TEAMS_APP_NOT_INSTALLED_FOR_PERSON` and
+   `destination: "person"`, and an in-app notification as usual.
+5. Remove the Microsoft Teams channel from the Azure Bot and produce an event.
+   The card in Platform Admin must show **Needs attention**. Add the channel
+   again, select **Check connection**, and the next event must be posted.
+6. **Replace credentials** with another app. Linked members must show **Not
+   linked** and get no personal message until they connect again; the space
+   channel must keep getting posts once the Teams app of the new bot is in
+   its team.
+
+Automated delivery tests use DynamoDB Local for settings, notification records
+and conditional attempt writes, and injected Microsoft HTTP responses. They
+cover replay and concurrent claims, changed destinations, opt-outs, unlinking,
+rate limits, the spacing of sends to one conversation, refused messages and
+refused credentials. They do not prove delivery to a real Teams tenant.
+
+After testing, disconnect the platform and remove the test app from the test
+team. Do not put credentials or tokens in test reports.
 
 ## Local Git tests
 
@@ -1111,3 +1175,17 @@ converts the colors to sRGB, and checks WCAG contrast ratios:
 
 A failing case names the token and the theme. Fix the token value in
 `index.css`; do not relax the threshold.
+
+## Progressive repository discovery
+
+Run `npx vitest run --project=shared lambda/shared/test/repository-discovery.test.js`
+for deterministic coverage of large inventories, bounded requests, access
+filtering, continuation, retries, timeouts and token refresh.
+
+Before release, measure deployed discovery with more than 5,000 repositories
+across multiple workspaces, organizations or installations. Use the configured
+Lambda memory (current defaults: GitLab 512 MB; other connectors 128 MB).
+Record provider, inventory size, memory, date, cold/warm duration, peak memory,
+first-page time and total request count. Include slow and throttled responses;
+verify pages return before the API Gateway deadline and retries preserve
+completeness. Mock timing does not replace live measurements.

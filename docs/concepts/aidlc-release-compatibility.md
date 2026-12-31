@@ -215,7 +215,7 @@ safe-to-run releases.
 
 The gate handlers cover summary and plan-approval checkpoints, review policy,
 both sensor planes, change control, learnings, skeleton selection,
-`AGENT.maxTurns`, and the build-and-test loop-back. The persona runtime
+`AGENT.maxTurns`, `AGENT.disallowedTools`, and the build-and-test loop-back. The persona runtime
 dispatches `pipeline` and `mob` stages, and `subagent` stages that declare
 supports, in separate serial sessions with role-scoped briefs. A `subagent`
 stage gets separate sessions only when its release closure ships
@@ -284,6 +284,16 @@ whether that body is shared with a stage or authored separately. With these,
 exactly what a given import still holds on. A gap list stored by a build that
 read other files is re-read from the closure the next time it is listed or
 promoted.
+
+Stage bodies still cite `stage-protocol.md` for question flow and depth, and
+its content validation applies to every artifact. No prompt carries that file.
+The MCP execution annex (`lambda/agentcore/prompts/mcp-execution-annex.md`)
+tells the agent so and carries, under "Execution quality", the question and
+depth rules of its §3 and §8 that apply on the platform. The artifact content
+rules (§10, and keeping assumptions unconfirmed from §3) are in
+`lambda/agentcore/prompts/artifact-content-rules.md`, which the stage prompt and
+every persona session that writes artifacts carry; the read-only reviewer does
+not. When a new release changes those sections, update both files.
 
 `readyForCertification` is derived from the current compatibility report. It is
 not a version allowlist, and the report's Boolean is not treated as durable
@@ -454,10 +464,10 @@ going back to Code Generation, as in the other linear scopes.
 The compatibility check reads frontmatter and engine commands, not every
 instruction. Two 2.11.4 changes need their own handling:
 
-| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                           |
-| -------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The source is the space's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against it and does not ask the ones it answers: it lists them for confirmation at the start of its first remaining question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
-| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                             |
+| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The sources are the intent's attachments and the space's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against them and does not ask the ones they answer: it lists them for confirmation in a separate first question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
+| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                                               |
 
 ### AI-DLC 2.11.5
 
@@ -514,11 +524,11 @@ routes to the first stage the plan runs, Practices Discovery may record how
 changes reach the integration branch, and Workspace Detection counts shell
 scripts as source code. Three 2.12.0 changes need their own handling:
 
-| 2.12.0 behaviour                                                                                                                                                          | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Units Generation gives each Unit its likely repos (`repos:`) in the `units:` edge block when the work records repos                                                       | adapted        | The edge-block parser reads `repos:` in the inline and the block form and keeps it out of the dependencies, as upstream's parser does. Without it, a plan that names repos fails the blocking `required-sections` sensor as malformed. The parser reads it for every release, as it reads `kind`. Nothing schedules on the list, and its items are not checked. |
-| The `claim-sources` sensor counts every entry under Assumption Confirmation, and checks that the list is the one the person accepted, by the `Questions Digest` on record | not reproduced | Both checks read the native record directory (`aidlc-state.md` and its audit shards), which the platform's stage workspace does not keep, so they do not run, as with the 2.11.5 acceptance check.                                                                                                                                                              |
-| When Inception ends, "Several teams or people" leaves every Unit for a person or a team to build in their own workspace, on a branch named after the Unit                 | not reproduced | The choice and the team flow live in the engine and the CLI, which this runtime does not run. The platform builds every Unit of an intent itself, as with earlier releases.                                                                                                                                                                                     |
+| 2.12.0 behaviour                                                                                                                                                          | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Units Generation gives each Unit its likely repos (`repos:`) in the `units:` edge block when the work records repos                                                       | adapted        | The edge-block parser reads `repos:` in the inline and the block form and keeps it out of the dependencies, as upstream's parser does. Without it, a plan that names repos stops the run when Units Generation ends, because the units of work cannot be prepared from the plan. The parser reads it for every release, as it reads `kind`. Nothing schedules on the list, and its items are not checked. |
+| The `claim-sources` sensor counts every entry under Assumption Confirmation, and checks that the list is the one the person accepted, by the `Questions Digest` on record | not reproduced | Both checks read the native record directory (`aidlc-state.md` and its audit shards), which the platform's stage workspace does not keep, so they do not run, as with the 2.11.5 acceptance check.                                                                                                                                                                                                        |
+| When Inception ends, "Several teams or people" leaves every Unit for a person or a team to build in their own workspace, on a branch named after the Unit                 | not reproduced | The choice and the team flow live in the engine and the CLI, which this runtime does not run. The platform builds every Unit of an intent itself, as with earlier releases.                                                                                                                                                                                                                               |
 
 ## Registry, promotion, and channels
 
@@ -756,8 +766,18 @@ stage fails with a rewind-eligible reason.
   `record-learning` command, registered by the HTTP dispatcher.
 - `skeleton: off` skips the walking-skeleton ceremony while retaining the
   ordinary approval gate.
-- `AGENT.maxTurns` maps to the native OpenCode turn limit; it remains inert on
-  CLIs that expose no equivalent.
+- `AGENT.maxTurns` maps to Claude's `--max-turns` and to the native OpenCode
+  turn limit of the build agent; a repository OpenCode config that sets another
+  `default_agent` or overrides `mode.build` lifts the OpenCode limit. It
+  remains inert on Kiro and Codex.
+- `AGENT.disallowedTools` applies where upstream dispatches the agent as a
+  subagent: every reviewer and ensemble persona session, and the fresh, resumed
+  and repair runs of a non-inline lead. An inline lead keeps every tool, as in
+  upstream's conductor session. On Claude it maps to `--disallowedTools`, with
+  `Task` sent as `Agent`, the current Claude Code name of the subagent tool. On
+  OpenCode it maps to a `deny` permission on the build agent, with `Task` sent
+  as `task`, plus `subagent_depth: 0`, which stops every subagent whatever the
+  repository's OpenCode config says. It remains inert on Kiro and Codex.
 
 ### Per-intent AI-DLC settings
 

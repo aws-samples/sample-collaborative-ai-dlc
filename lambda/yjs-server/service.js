@@ -42,14 +42,13 @@ export const createCollaborationServer = ({
   config,
   verifyJwt,
   secret,
-  enforceScope = true,
   cluster = null,
   logger = console,
   allowLoopback = false,
   authorize = null,
   authorizeMessage = authorize,
 }) => {
-  if (enforceScope && !secret) throw new Error('REALTIME_DOC_SECRET is required');
+  if (!secret) throw new Error('REALTIME_DOC_SECRET is required');
   if (config.clusterEnabled && !cluster) throw new Error('Cluster storage is required');
   const rooms = new RoomManager({ config, cluster, logger });
   const upgrades = new Set();
@@ -190,7 +189,7 @@ export const createCollaborationServer = ({
         requiredScope: requiredScopeForYjsDoc(docName),
         sub: identity.sub,
       });
-      if (!access.ok && enforceScope) return reject(socket, 403);
+      if (!access.ok) return reject(socket, 403);
       const permissionTarget = {
         docName,
         sub: identity.sub,

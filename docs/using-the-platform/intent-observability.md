@@ -18,7 +18,7 @@ The right-hand rail is an activity panel available on all intent views:
 - **Discuss** — intent-scoped discussion threads. See [Discussions](discussions.md).
 - **Preview** — the selected document or graph item's content and relationships.
 
-To hide the panel, click the grip next to its left edge, or press **⌥⌘B** (**Ctrl+Alt+B** on Windows and Linux). A slim strip stays on the screen edge, and the grip shows a pulsing dot while an agent is running: click the strip or the grip to bring the panel back. Drag the edge to resize the panel. On narrow screens the panel is a drawer: tap the grip on the right screen edge, or swipe it towards the page, to open it. The grip on the drawer's edge, a tap outside the drawer, or **Esc** closes it.
+To hide the panel, click the grip next to its left edge, or press **⌥⌘B** (**Ctrl+Alt+B** on Windows and Linux). A slim strip stays on the screen edge, and the grip shows a pulsing dot while an agent is running: click the strip or the grip to bring the panel back. To resize the panel, drag the grip or the divider line it sits on, or press **←** and **→** while the grip has keyboard focus. Double-click the line to return to the default width. On narrow screens the panel is a drawer: tap the grip on the right screen edge, or swipe it towards the page, to open it. The grip on the drawer's edge, a tap outside the drawer, or **Esc** closes it.
 
 ## The workbench
 
@@ -138,6 +138,13 @@ The **Graph** button opens the intent's knowledge graph — the traceability vie
 - The **Items & Units** layer adds the derived granular graph: typed items (stories, requirements, components, decisions) and the unit-of-work DAG, with traceability edges such as _covers_, _implements_, _depends on_, and _cites_. When the intent has code traceability, this layer becomes **Items, Units & Code** and also renders `CodeFile` nodes — the source files each construction stage changed — linked to their unit and, where a stage produced a `traceability.json`, to the requirements and stories they implement. One current revision is shown per unit and file; a re-run or rewind supersedes only that unit's prior revision.
 
 Selecting a node shares the same drill-down as the execution page.
+
+The intent sits in the middle of the canvas and the records it contains arrange themselves around it; the items of a document gather around that document. A relation is drawn by what it means: membership (_contains_, _has item_) as a faint line, lineage (_derived from_, _consumes_, _depends on_, _implements_) as a solid arrow, and context (_influences_, _discusses_, _cites_) as a dashed arrow. Hovering or opening a record lights up its relations, each in the colours of the two records it joins and with its label.
+
+- **Trace lineage** appears while a record is open (or press `T`). It highlights everything the record was made from and everything that was made from it, across any number of steps, and moves the view to show that chain. Membership of the intent is not followed, because it would connect every record to every other.
+- **Replay** at the bottom of the canvas (or press `R`) rebuilds the graph in the order its records were created. Play, pause, or drag the slider to a moment. Records without a creation time are on the map from the start. The button is absent when the records carry no history to replay.
+- **Moving around.** Drag to pan (the map glides on when released), scroll or pinch to zoom, and double-click a record to bring it to the middle at full size. Press `0` to see the whole map; zoomed far out, cards become tiles in the colour of their type. The minimap (**View** menu, or `M`) can be pressed or dragged to move the view; it needs a window at least 768 px wide, so a phone has none.
+- Press `?` on the canvas for all keyboard shortcuts. When the operating system is set to reduce motion, the view and the cards change place without animation.
 
 ## The audit page
 

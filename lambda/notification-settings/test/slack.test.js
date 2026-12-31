@@ -195,6 +195,7 @@ describe('Slack platform connection', () => {
       { id: 'in-app', state: 'configured' },
       { id: 'web-push', state: 'not_configured' },
       { id: 'slack', state: 'not_configured' },
+      { id: 'teams', state: 'not_configured' },
     ]);
     const destinations = () =>
       settings.getSpaceDeliveryDestinations({
@@ -250,7 +251,7 @@ describe('Slack platform connection', () => {
     expect(JSON.stringify(await raw())).not.toContain('test-access');
     expect(JSON.stringify(connected)).not.toMatch(/secretVersion|test-client-secret|test-access/);
     const mine = await createNotificationSettings({ ddb, tableName }).getUserSettings('person');
-    expect(mine.channels.map(({ id }) => id)).toEqual(['in-app', 'web-push', 'slack']);
+    expect(mine.channels.map(({ id }) => id)).toEqual(['in-app', 'web-push', 'slack', 'teams']);
     await expect(
       createNotificationSettings({ ddb, tableName }).putUserSettings('person', {
         types: { 'discussion.mention': { enabled: true, channels: ['slack'] } },

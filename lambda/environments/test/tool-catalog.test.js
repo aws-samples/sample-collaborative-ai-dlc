@@ -52,7 +52,7 @@ describe('managed tool catalog', () => {
     ]);
     expect(SYSTEM_TOOL_TEMPLATES.map((tool) => tool.version.version)).toEqual([
       '21.0.8',
-      '1.27.4',
+      '1.27.5',
       '1.100.0',
       '3.9.16',
       '9.9.3',

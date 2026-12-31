@@ -297,7 +297,9 @@ describe('AppHeader search and logo', () => {
 
     const home = screen.getByRole('link', { name: 'AI-DLC' });
     expect(home).toHaveAttribute('href', '/dashboard');
-    expect(home.querySelector('img')).toHaveAttribute('alt', '');
+    const images = home.querySelectorAll('img');
+    expect(images.length).toBeGreaterThan(0);
+    images.forEach((image) => expect(image).toHaveAttribute('alt', ''));
     expect(screen.queryByRole('button', { name: 'AI-DLC' })).not.toBeInTheDocument();
   });
 

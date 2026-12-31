@@ -234,6 +234,54 @@ describe('StageReviewPanel — review summary and approve label', () => {
     expect(section).toHaveTextContent(/^Artifacts$/);
   });
 
+  it('emphasizes requesting changes only while there is review feedback', async () => {
+    renderPanel(
+      gate(),
+      detail({
+        artifacts: [
+          {
+            id: 'a1',
+            artifactType: 'requirements',
+            title: 'Requirements',
+            content: '# Requirements',
+            createdByStageInstanceId: 'si-1',
+          },
+        ] as IntentDetail['artifacts'],
+      }),
+    );
+    const feedback = screen.getByLabelText('Feedback for approval or changes');
+    const approve = screen.getByRole('button', { name: /^Approve/ });
+    const requestChanges = screen.getByRole('button', { name: 'Request changes' });
+
+    expect(approve).toHaveClass('bg-primary');
+    expect(requestChanges).toBeDisabled();
+    await userEvent.type(feedback, '   ');
+    expect(approve).toHaveClass('bg-primary');
+    expect(requestChanges).toBeDisabled();
+
+    await userEvent.type(feedback, 'Please clarify the requirements.');
+    expect(requestChanges).toBeEnabled();
+    expect(requestChanges).toHaveClass('bg-primary');
+    expect(approve).toBeEnabled();
+    expect(approve).not.toHaveClass('bg-primary');
+
+    await userEvent.clear(feedback);
+    expect(approve).toHaveClass('bg-primary');
+    expect(requestChanges).toBeDisabled();
+    expect(requestChanges).not.toHaveClass('bg-primary');
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it('emphasizes requesting changes with only an attached file', () => {
+    uploads.files = [{ attachmentId: 'a1', filename: 'review.pdf', size: 42 }];
+    uploads.attachmentIds = ['a1'];
+    renderPanel(gate());
+
+    const requestChanges = screen.getByRole('button', { name: 'Request changes' });
+    expect(requestChanges).toBeEnabled();
+    expect(requestChanges).toHaveClass('bg-primary');
+  });
+
   it('names the next stage in display form on the approve button, never a slug', () => {
     renderPanel(gate({ nextStageId: 'requirements-analysis' }));
     expect(

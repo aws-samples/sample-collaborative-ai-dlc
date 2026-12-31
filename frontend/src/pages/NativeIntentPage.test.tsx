@@ -119,6 +119,7 @@ import IntentGraphPage from './IntentGraphPage';
 import { IntentActivityPanel } from '@/components/layout/IntentActivityPanel';
 import { IntentProvider, clearIntentCache } from '@/contexts/IntentContext';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { ApiError } from '@/services/api';
 
 const BASE = '/space/p1/intent/i1';
 const SECTIONS = {
@@ -731,15 +732,6 @@ describe('Work of a native intent', () => {
     expect(await screen.findByText('Pull request status unknown')).toBeInTheDocument();
   });
 
-  it('shows why a run failed, without an offer to restart a workflow', async () => {
-    get.mockResolvedValue(nativeDetail('FAILED'));
-    renderSection('Work');
-    expect(await screen.findByText(/^Failed — /)).toBeInTheDocument();
-    expect(screen.queryByText(/before the first stage/)).toBeNull();
-    expect(screen.queryByRole('button', { name: /Restart workflow/ })).toBeNull();
-    expect(start).not.toHaveBeenCalled();
-  });
-
   it('keeps the recorded reason of a failure on the page, which no stage holds', async () => {
     get.mockResolvedValue(nativeDetail('FAILED'));
     renderSection('Work');
@@ -753,7 +745,7 @@ describe('Work of a native intent', () => {
     expect(screen.getByText('native_turn_timeout')).toBeInTheDocument();
   });
 
-  it('names no restart where it points a rejected credential to its settings', async () => {
+  it('points a rejected credential to its settings before the run is resumed', async () => {
     const rejected = <T extends { intent: Record<string, unknown> }>(detail: T): T => ({
       ...detail,
       intent: {
@@ -765,8 +757,10 @@ describe('Work of a native intent', () => {
     });
     get.mockResolvedValue(rejected(nativeDetail('FAILED')));
     const native = renderSection('Work');
-    expect(await screen.findByText('Fix the agent credential')).toBeInTheDocument();
+    expect(await screen.findByText('Fix the agent credential before resuming')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Credential settings' })).toBeInTheDocument();
+    // The notice says what comes after the fix, and the line above it offers that.
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
     native.unmount();
 
     clearIntentCache();
@@ -781,15 +775,6 @@ describe('Work of a native intent', () => {
     get.mockResolvedValue(platformDetail('FAILED'));
     renderSection('Work');
     expect(await screen.findByRole('button', { name: /Restart workflow/ })).toBeInTheDocument();
-  });
-
-  it('reports an intent that was never picked up, without an offer to restart', async () => {
-    get.mockResolvedValue(neverPickedUp(nativeDetail('CREATED')));
-    renderSection('Work');
-    expect(
-      await screen.findByText(/^Stalled before the run started — never picked up/),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Restart workflow/ })).toBeNull();
   });
 
   it('still tells a platform intent that was never picked up to restart', async () => {
@@ -1505,29 +1490,11 @@ describe('Overview of a native intent', () => {
     });
   });
 
-  it('reports a failure without placing it at a stage or offering a restart', async () => {
-    get.mockResolvedValue(nativeDetail('FAILED'));
-    renderSection('Overview');
-    expect(await screen.findByText(/^Failed — /)).toBeInTheDocument();
-    expect(screen.queryByText(/before the first stage/)).toBeNull();
-    expect(screen.queryByRole('button', { name: /Restart workflow/ })).toBeNull();
-    expect(start).not.toHaveBeenCalled();
-  });
-
   it('still places the failure of a platform intent and offers its restart', async () => {
     get.mockResolvedValue(platformDetail('FAILED'));
     renderSection('Overview');
     expect(await screen.findByText(/^Failed before the first stage — /)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Restart workflow/ })).toBeInTheDocument();
-  });
-
-  it('reports an intent that was never picked up without placing it before a stage', async () => {
-    get.mockResolvedValue(neverPickedUp(nativeDetail('CREATED')));
-    renderSection('Overview');
-    expect(
-      await screen.findByText(/^Stalled before the run started — never picked up/),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Restart workflow/ })).toBeNull();
   });
 
   it('still places a platform intent that was never picked up before its first stage', async () => {
@@ -1744,6 +1711,273 @@ describe('why a native intent failed', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Technical details' })).toBeNull();
   });
+});
+
+// ---------------------------------------------------------------------------
+// Resume. A native intent that failed, or that was started and never picked
+// up, is started again by the route that started it: a new run goes on in the
+// same workspace. The route refuses every other state, so the pages offer the
+// action in these two only.
+// ---------------------------------------------------------------------------
+
+describe('Resume of a native intent', () => {
+  const PAGES = ['Work', 'Overview'] as const;
+  const WHY_IT_FAILED = 'Failed — The agent did not finish its work within the time allowed.';
+  const NEVER_PICKED_UP = /^Stalled before the run started — never picked up/;
+  const RESUME_TITLE = 'Resume this run?';
+  const RESUME_DESCRIPTION =
+    'The agent starts again in the same workspace and carries on from what it has recorded. It spends again.';
+
+  const resumeButton = () => screen.getByRole('button', { name: 'Resume' });
+  const expectNoResume = () => expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+  const expectNoRestart = () =>
+    expect(screen.queryByRole('button', { name: /Restart workflow/ })).toBeNull();
+  // The button of the page, and the question it asks before anything starts.
+  const pressResume = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    return within(await screen.findByRole('alertdialog', { name: RESUME_TITLE }));
+  };
+  const confirmResume = async () => {
+    const dialog = await pressResume();
+    await userEvent.click(dialog.getByRole('button', { name: 'Resume' }));
+  };
+  // An error of the kind a caller cannot read a message from.
+  const WITHOUT_MESSAGE = { status: 500 };
+
+  // What the route leaves behind: the intent starts, and no run has claimed it.
+  const startingAgain = () => {
+    const detail = nativeDetail('CREATED', { events: [] });
+    return {
+      ...detail,
+      intent: {
+        ...detail.intent,
+        updatedAt: ago(MINUTE / 6),
+        orchestratorStartedAt: null,
+      },
+    };
+  };
+
+  // Claimed by a run that then went silent, for longer than a workspace takes.
+  const claimedAndSilent = () => {
+    const detail = nativeDetail('CREATED', { events: [] });
+    return {
+      ...detail,
+      intent: {
+        ...detail.intent,
+        createdAt: ago(201 * MINUTE),
+        updatedAt: ago(200 * MINUTE),
+        orchestratorStartedAt: ago(200 * MINUTE),
+      },
+    };
+  };
+
+  it.each(PAGES)(
+    'is offered on %s for a run that failed, beside why it failed',
+    async (section) => {
+      get.mockResolvedValue(nativeDetail('FAILED'));
+      renderSection(section);
+
+      expect(await screen.findByText(WHY_IT_FAILED)).toBeInTheDocument();
+      expect(screen.queryByText(/before the first stage/)).toBeNull();
+      expect(resumeButton()).toBeEnabled();
+      expectNoRestart();
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(PAGES)(
+    'asks on %s before anything starts, and "Keep run" leaves the run as it is',
+    async (section) => {
+      get.mockResolvedValue(nativeDetail('FAILED'));
+      renderSection(section);
+
+      const dialog = await pressResume();
+      expect(dialog.getByText(RESUME_DESCRIPTION)).toBeInTheDocument();
+      // It names nothing a native intent does not have.
+      expect(screen.getByRole('alertdialog')).not.toHaveTextContent(/stage|workflow/i);
+      await userEvent.click(dialog.getByRole('button', { name: 'Keep run' }));
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(start).not.toHaveBeenCalled();
+      expect(screen.getByText(WHY_IT_FAILED)).toBeInTheDocument();
+      expect(resumeButton()).toBeEnabled();
+    },
+  );
+
+  it.each(PAGES)(
+    'starts the intent again from %s for a member who confirms, and reads it again',
+    async (section) => {
+      space.role = 'member';
+      get.mockResolvedValue(nativeDetail('FAILED'));
+      start.mockImplementation(async () => {
+        get.mockResolvedValue(startingAgain());
+        return {};
+      });
+      renderSection(section);
+      await screen.findByText(WHY_IT_FAILED);
+      const reads = get.mock.calls.length;
+
+      await confirmResume();
+
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      // The route takes the intent and nothing else: it resumes what is there.
+      expect(start.mock.calls[0]).toEqual(['p1', 'i1']);
+      await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(reads));
+      // The page shows what it read: the run starts, and nothing is left to resume.
+      await waitFor(expectNoResume);
+      expect(screen.queryByText(WHY_IT_FAILED)).toBeNull();
+      expect(screen.getAllByText(/^Starting/).length).toBeGreaterThan(0);
+      expect(start).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(PAGES)(
+    'shows on %s what the server answers to a resume it refuses, and can be pressed again',
+    async (section) => {
+      get.mockResolvedValue(nativeDetail('FAILED'));
+      start.mockRejectedValueOnce(new ApiError(409, 'Intent is RUNNING, cannot start'));
+      renderSection(section);
+
+      await confirmResume();
+
+      expect(await screen.findByText('Intent is RUNNING, cannot start')).toBeInTheDocument();
+      expect(screen.queryByText('Failed to resume the run')).toBeNull();
+      // The failure stays on the page, and so does the way out of it.
+      expect(screen.getByText(WHY_IT_FAILED)).toBeInTheDocument();
+      await waitFor(() => expect(resumeButton()).toBeEnabled());
+
+      start.mockResolvedValue({});
+      await confirmResume();
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.queryByText('Intent is RUNNING, cannot start')).toBeNull());
+    },
+  );
+
+  it.each(PAGES)(
+    'says on %s that the resume failed when the refusal carries no message',
+    async (section) => {
+      get.mockResolvedValue(nativeDetail('FAILED'));
+      start.mockRejectedValue(WITHOUT_MESSAGE);
+      renderSection(section);
+
+      await confirmResume();
+
+      expect(await screen.findByText('Failed to resume the run')).toBeInTheDocument();
+      await waitFor(() => expect(resumeButton()).toBeEnabled());
+    },
+  );
+
+  it.each(PAGES)('shows a viewer the button on %s, and a press starts nothing', async (section) => {
+    space.role = 'viewer';
+    get.mockResolvedValue(nativeDetail('FAILED'));
+    renderSection(section);
+
+    const button = await screen.findByRole('button', { name: 'Resume' });
+    expect(button).toBeDisabled();
+    await userEvent.click(button);
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each(PAGES)(
+    'is offered on %s for an intent that was started and never picked up',
+    async (section) => {
+      get.mockResolvedValue(neverPickedUp(nativeDetail('CREATED')));
+      renderSection(section);
+
+      expect(await screen.findByText(NEVER_PICKED_UP)).toBeInTheDocument();
+      expectNoRestart();
+      await confirmResume();
+
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      expect(start.mock.calls[0]).toEqual(['p1', 'i1']);
+    },
+  );
+
+  it.each(PAGES)(
+    'is not offered on %s for an intent that a run claimed and that is silent for hours',
+    async (section) => {
+      get.mockResolvedValue(claimedAndSilent());
+      renderSection(section);
+
+      // The page says that it stalled, and the route would refuse to start it.
+      expect(
+        await screen.findByText(/^Stalled while preparing the workspace — no activity for/),
+      ).toBeInTheDocument();
+      expectNoResume();
+      expectNoRestart();
+    },
+  );
+
+  const NOT_RESUMABLE = [
+    ['is being prepared', () => nativeDetail('CREATED')],
+    ['was started a moment ago', startingAgain],
+    ['runs', () => nativeDetail('RUNNING')],
+    ['waits for an answer', () => waiting()],
+    ['is completed', () => nativeDetail('SUCCEEDED')],
+    ['is cancelled', () => nativeDetail('CANCELLED')],
+  ] as const;
+
+  it.each(
+    NOT_RESUMABLE.flatMap(([state, detail]) => PAGES.map((page) => [state, page, detail] as const)),
+  )('is not offered for an intent that %s, on %s', async (_state, section, detail) => {
+    get.mockResolvedValue(detail());
+    renderSection(section);
+    await screen.findByRole('heading', { name: 'Health endpoint' });
+    await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+
+    expectNoResume();
+    expectNoRestart();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each(PAGES)(
+    'still restarts the workflow of a platform intent from %s, in the words of a workflow',
+    async (section) => {
+      get.mockResolvedValue(platformDetail('FAILED'));
+      start.mockResolvedValue({});
+      renderSection(section);
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Restart workflow' }));
+      const dialog = within(
+        await screen.findByRole('alertdialog', {
+          name: 'Restart this workflow from the beginning?',
+        }),
+      );
+      expect(
+        dialog.getByText(
+          'A new run starts and agents begin working — and spending — again. The failed run stays in history.',
+        ),
+      ).toBeInTheDocument();
+      expectNoResume();
+      await userEvent.click(dialog.getByRole('button', { name: 'Restart workflow' }));
+
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      expect(start.mock.calls[0]).toEqual(['p1', 'i1']);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expectNoResume();
+    },
+  );
+
+  it.each([
+    ['Work', 'Failed to recover intent'],
+    ['Overview', 'Failed to restart'],
+  ] as const)(
+    'still reports a restart of a platform intent that failed without a message on %s as "%s"',
+    async (section, message) => {
+      get.mockResolvedValue(platformDetail('FAILED'));
+      start.mockRejectedValue(WITHOUT_MESSAGE);
+      renderSection(section);
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Restart workflow' }));
+      const dialog = within(await screen.findByRole('alertdialog'));
+      await userEvent.click(dialog.getByRole('button', { name: 'Restart workflow' }));
+
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.queryByText('Failed to resume the run')).toBeNull();
+    },
+  );
 });
 
 describe('Cancel while a native intent runs', () => {
@@ -1991,6 +2225,7 @@ describe('the timeline of a native intent', () => {
     entry.closest('.flex.gap-3.py-2')?.querySelector('.h-2.w-2.rounded-full') as HTMLElement;
   const WORKSPACE_DOT = 'bg-phase-inception';
   const WAITING_DOT = 'bg-agent-waiting';
+  const RUNNING_DOT = 'bg-agent-running';
   const NEUTRAL_DOT = 'bg-muted-foreground';
 
   it('shows the install with the colour of the workspace, and what was installed', async () => {
@@ -2041,6 +2276,27 @@ describe('the timeline of a native intent', () => {
     // It is listed with the questions, which is where a member looks for what waits.
     await userEvent.click(panel.getByRole('radio', { name: 'Questions' }));
     expect(panel.getByText('The run needs attention')).toBeInTheDocument();
+  });
+
+  it('shows who resumed a run as the line of its entry, with the colour of work that goes on', async () => {
+    get.mockResolvedValue(
+      nativeDetail('RUNNING', {
+        events: [
+          runEvent('f1', 'v2.execution.failed', 'native_turn_timeout', 3),
+          runEvent('r1', 'v2.native.resumed', 'Run resumed by Ada Lovelace', 1),
+        ],
+      }),
+    );
+    renderSection('Work');
+    const panel = within(await screen.findByTestId('activity-panel'));
+
+    const resumed = await panel.findByText('Run resumed by Ada Lovelace');
+    expect(dotOf(resumed)).toHaveClass(RUNNING_DOT);
+    // The summary is the line and is said once: no second line repeats it.
+    expect(panel.getAllByText(/Run resumed/)).toHaveLength(1);
+    expect(panel.queryByText(/^Native: /)).toBeNull();
+    // It stands with the run it follows.
+    expect(panel.getByText('Run failed')).toBeInTheDocument();
   });
 
   it('reads the failure on the timeline without a stage, and as before for a platform intent', async () => {
@@ -2119,5 +2375,8 @@ describe('a native intent whose agent works for a long time', () => {
     renderSection('Overview');
     expect(await screen.findByText('Stalled — no activity for 40 min')).toBeInTheDocument();
     expect(screen.getByText('Stalled · no activity for 40 min')).toBeInTheDocument();
+    // Its agent may still work: the route refuses to start it again, so the
+    // line that says it stalled offers no Resume.
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
   });
 });

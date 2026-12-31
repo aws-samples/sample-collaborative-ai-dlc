@@ -187,6 +187,8 @@ resource "aws_cloudwatch_metric_alarm" "user_cleanup_ownerless" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "user_cleanup_errors" {
@@ -201,9 +203,10 @@ resource "aws_cloudwatch_metric_alarm" "user_cleanup_errors" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
-# No delivery actions: notification delivery is tracked separately in #289.
 resource "aws_cloudwatch_metric_alarm" "user_cleanup_missed" {
   alarm_name          = "${var.project_name}-user-cleanup-missed-${var.environment}"
   alarm_description   = "No user access cleanup invocation for two hours. Check the hourly Scheduler target and permissions."
@@ -216,4 +219,6 @@ resource "aws_cloudwatch_metric_alarm" "user_cleanup_missed" {
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }

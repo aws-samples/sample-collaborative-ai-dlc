@@ -1,3 +1,4 @@
+import { withRepositoryDiscovery } from './git-providers/repository-discovery.js';
 import { missingConnectionScopes } from './git-scopes.js';
 // Shared API-Gateway handler for the git-provider connection lambdas
 // (lambda/github, lambda/gitlab). Both providers expose the same logical routes
@@ -17,6 +18,9 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { buildResponse } from './response.js';
 import { redactEventForLogging } from './safe-event-logger.js';
 import {
+  OAUTH_ACCOUNT_MISMATCH_ERROR,
+  OAUTH_STATE_USED_ERROR,
+  decodeOAuthState,
   getOAuthCredentials,
   createSignedState,
   verifySignedState,
@@ -24,6 +28,7 @@ import {
   getUserId,
 } from './git-oauth.js';
 import { getGitConnection, putGitConnection, deleteGitConnection } from './git-connection-store.js';
+import { consumeOAuthStateNonce, issueOAuthStateNonce } from './oauth-state-store.js';
 import { INVALID_PAGE_ERROR, parsePageParam } from './list-page.js';
 import {
   invalidateBindingsByCredentialRef,
@@ -62,9 +67,14 @@ export const createGitHandler = (provider, routes, instance) => {
   // Build a provider ctx that refreshes (and persists) the token on 401 when
   // the provider supports it (GitLab). GitHub's oauth has no refreshAccessToken
   // so onRefresh stays undefined and glFetch/ghFetch behave identically.
-  const buildCtx = async (item) => {
+  const buildCtx = async (item, discovery = {}) => {
     const tokens = await resolveGitTokenFull(ssm, item);
-    const ctx = { token: tokens.accessToken, instance };
+    const ctx = {
+      token: tokens.accessToken,
+      instance,
+      ...discovery,
+      discoveryScope: [item.userId, item.parameterName, item.createdAt],
+    };
     if (typeof provider.oauth.refreshAccessToken === 'function') {
       ctx.onRefresh = async () => {
         let refreshed;
@@ -77,6 +87,7 @@ export const createGitHandler = (provider, routes, instance) => {
             ...(creds.tenant && { tenant: creds.tenant }),
             clientSecret: creds.client_secret,
             refreshToken: tokens.refreshToken,
+            ...(ctx.fetchImpl && { fetchImpl: ctx.fetchImpl }),
             instance,
             redirectUri: redirectUri(),
           });
@@ -128,7 +139,7 @@ export const createGitHandler = (provider, routes, instance) => {
     return Item ? buildCtx(Item) : null;
   };
 
-  const handleOAuthCallback = async (params, response) => {
+  const handleOAuthCallback = async (userId, params, response) => {
     const { code, state } = params || {};
     if (!code) return response(400, { error: 'Missing code parameter' });
     if (!state) return response(400, { error: 'Missing state parameter' });
@@ -138,9 +149,24 @@ export const createGitHandler = (provider, routes, instance) => {
       secretName(),
       providerLabel,
     );
-    const statePayload = verifySignedState(decodeURIComponent(state), client_secret);
+    const statePayload = verifySignedState(decodeOAuthState(state), client_secret);
     if (!statePayload || !statePayload.userId || statePayload.instance !== instance) {
       return response(400, { error: 'Invalid or tampered state parameter' });
+    }
+    // A state is presented once: the first presentation uses it up, also when
+    // the checks below then refuse it. The same state gets no second code
+    // redeemed, for the account that started the authorization either. This
+    // is about the state only; a code is not tied to the state it came with.
+    if (!(await consumeOAuthStateNonce(ddb, statePayload.nonce))) {
+      return response(400, { error: OAUTH_STATE_USED_ERROR });
+    }
+    // The state names the account that asked for the authorize URL, but the
+    // person who approves at the provider can be somebody else: an authorize
+    // URL can be passed on. The grant belongs to whoever approved it, so it is
+    // stored only when that person is signed in as the account in the state.
+    // Checked before the exchange, so a foreign code is never redeemed.
+    if (statePayload.userId !== userId) {
+      return response(403, { error: OAUTH_ACCOUNT_MISMATCH_ERROR });
     }
     if (Date.now() - statePayload.ts > 10 * 60 * 1000) {
       return response(400, { error: 'OAuth state expired, please try again' });
@@ -256,7 +282,8 @@ export const createGitHandler = (provider, routes, instance) => {
       secretName(),
       providerLabel,
     );
-    const state = createSignedState({ userId, ts: Date.now(), instance }, client_secret);
+    const nonce = await issueOAuthStateNonce(ddb);
+    const state = createSignedState({ userId, ts: Date.now(), instance, nonce }, client_secret);
     const url = provider.oauth.buildAuthorizeUrl({
       clientId: client_id,
       ...(tenant && { tenant }),
@@ -267,11 +294,30 @@ export const createGitHandler = (provider, routes, instance) => {
     return response(200, { url });
   };
 
+  // pagination=cursor opts into resumable discovery. Legacy requests below
+  // retain their response shape and limits.
   // GET /{provider}/repos[?q=search][&page=N] — providers that support
   // server-side search (GitLab) filter by q; the others ignore it. With page,
   // one provider page comes back as { repos, nextPage }; a provider that lists
   // everything in one call answers with nextPage null.
   const handleListRepos = async (userId, queryStringParameters, response) => {
+    if (queryStringParameters?.pagination === 'cursor') {
+      return withRepositoryDiscovery(
+        async (discovery) => {
+          const item = await getConnection(userId);
+          if (!item) return response(400, { error: `${providerLabel} not connected` });
+          const ctx = await buildCtx(item, discovery);
+          return response(
+            200,
+            await provider.listReposProgressive(ctx, {
+              cursor: queryStringParameters.cursor,
+              search: queryStringParameters.q,
+            }),
+          );
+        },
+        { githubOrigin: provider.id === 'github' && instance ? `https://${instance}` : undefined },
+      );
+    }
     const page = parsePageParam(queryStringParameters?.page);
     if (page === null) return response(400, { error: INVALID_PAGE_ERROR });
     const ctx = await resolveRouteCtx(userId);
@@ -370,18 +416,23 @@ export const createGitHandler = (provider, routes, instance) => {
     const { httpMethod, path, queryStringParameters, body } = event;
 
     try {
-      // The OAuth redirect identifies the caller through the verified signed state.
-      if (httpMethod === 'GET' && path.endsWith('/callback')) {
-        return await handleOAuthCallback(queryStringParameters, response);
-      }
-      // Only a dedicated API Gateway callback resource accepts an OAuth form.
-      // A path captured by a repository proxy must still authenticate below.
-      if (httpMethod === 'POST' && event.resource?.endsWith('/callback')) {
-        return await handleOAuthCallback(Object.fromEntries(new URLSearchParams(body)), response);
-      }
-
       const userId = getUserId(event);
       if (!userId) return response(401, { error: 'Unauthorized' });
+
+      // The provider redirects the browser to the application's callback
+      // page, and that page calls this route with the session of whoever is
+      // signed in. The callback compares that caller with the signed state.
+      if (httpMethod === 'GET' && path.endsWith('/callback')) {
+        return await handleOAuthCallback(userId, queryStringParameters, response);
+      }
+      // Only a dedicated API Gateway callback resource accepts an OAuth form.
+      if (httpMethod === 'POST' && event.resource?.endsWith('/callback')) {
+        return await handleOAuthCallback(
+          userId,
+          Object.fromEntries(new URLSearchParams(body)),
+          response,
+        );
+      }
 
       if (httpMethod === 'GET' && path.endsWith('/auth')) {
         return await handleAuthorize(userId, response);

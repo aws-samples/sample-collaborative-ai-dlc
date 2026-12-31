@@ -362,6 +362,18 @@ describe('runStage — native ensemble sessions: trusted dispatch scope', () => 
       }),
     );
   });
+
+  it('threads the validation revision into every persona MCP scope', async () => {
+    const { deps, mcpScopes, args } = harness({ mode: 'mob', ...withGraph() });
+
+    const result = await runStage({ ...args, validationRound: 1 }, deps);
+
+    expect(result).toMatchObject({ ok: true, state: 'SUCCEEDED' });
+    expect(new Set(mcpScopes.map((scope) => scope.agentRef))).toEqual(
+      new Set(['aidlc-architect-agent', 'aidlc-product-agent']),
+    );
+    expect(mcpScopes.every((scope) => scope.validationRound === 1)).toBe(true);
+  });
 });
 
 // A spawned session that actually REWRITES the stage's declared output artifact,

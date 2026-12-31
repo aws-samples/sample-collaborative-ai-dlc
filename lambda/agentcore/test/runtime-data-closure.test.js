@@ -63,6 +63,8 @@ const REMOTE_ENV = {
   WEBSOCKET_ENDPOINT: 'https://ws.example',
 };
 const IDS = { projectId: 'p-1', intentId: 'i-1', executionId: 'i-1' };
+// The launch the row of that execution names.
+const LAUNCH = 'intent-i-1-0123456789abcdef';
 
 const directMocks = [
   mockClient(DynamoDBClient),
@@ -653,6 +655,8 @@ describe('native-prepare under the grant of its invocation', () => {
     );
   let meta;
   let denials;
+  // The launch each install record named.
+  let installedIn;
   let checkoutRepos;
 
   // The real store gateway in front of the one execution row.
@@ -665,8 +669,10 @@ describe('native-prepare under the grant of its invocation', () => {
       branch: 'aidlc/i-1',
       gitProvider: 'github',
       nativeMethodology: { id: 'aidlc', settings: null },
+      durableExecutionName: LAUNCH,
     };
     denials = [];
+    installedIn = [];
     const store = {
       getExecution: async (executionId) => (executionId === meta.executionId ? meta : null),
       getStage: async () => null,
@@ -674,7 +680,8 @@ describe('native-prepare under the grant of its invocation', () => {
         meta = { ...meta, nativeWorkspace: { repos, preparedAt: 'T' } };
         return meta;
       },
-      recordNativeInstall: async ({ install }) => {
+      recordNativeInstall: async ({ install, ifDurableExecutionName }) => {
+        installedIn.push(ifDurableExecutionName);
         meta = { ...meta, nativeInstall: { ...install, installedAt: 'T' } };
         return meta;
       },
@@ -750,6 +757,9 @@ describe('native-prepare under the grant of its invocation', () => {
     ]);
     expect(meta.nativeWorkspace.repos).toEqual([{ repo: 'acme/api', startCommit: COMMIT }]);
     expect(meta.nativeInstall).toEqual({ ...installed, installedAt: 'T' });
+    // The install names the launch that prepare read on the row, and the
+    // gateway hands it to the store.
+    expect(installedIn).toEqual([LAUNCH]);
     expect(denials).toEqual([]);
     expect(directCallCount()).toBe(0);
   });

@@ -77,12 +77,6 @@ variable "websocket_stage_name" {
   type        = string
   default     = "ws"
 }
-variable "doc_token_enforce" {
-  description = "Enforce realtime scope tokens on the app-WS connect path (operational kill switch)"
-  type        = bool
-  default     = true
-}
-
 variable "iam_role_path" {
   description = "Path for the IAM roles this module creates"
   type        = string

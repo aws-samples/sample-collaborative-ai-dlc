@@ -1,7 +1,8 @@
-import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
+import { infiniteQueryOptions } from '@tanstack/react-query';
 import { qk } from './queryKeys';
 import { getGitProviderService, githubAppService, type GitProvider } from '@/services/gitProvider';
-import { MAX_LIST_PAGES } from '@/services/pagination';
+import type { InfiniteData } from '@tanstack/react-query';
+import type { RepositoryPage } from '@/services/gitProvider';
 
 export type RepoSource = 'oauth' | 'github-app';
 export const REPOSITORIES_STALE_MS = 5 * 60_000;
@@ -13,23 +14,52 @@ export function gitRepositoryListQuery(
   instance?: string,
   source: RepoSource = 'oauth',
 ) {
+  return repositoryQuery(provider, instance, source, '');
+}
+
+function repositoryQuery(
+  provider: GitProvider,
+  instance: string | undefined,
+  source: RepoSource,
+  search: string,
+) {
   const service = getGitProviderService(provider, instance);
+  const queryKey = search
+    ? qk.gitRepositorySearch(provider, instance, search)
+    : qk.gitRepositoryList(provider, instance, source);
   return infiniteQueryOptions({
-    queryKey: qk.gitRepositoryList(provider, instance, source),
+    queryKey,
     staleTime: REPOSITORIES_STALE_MS,
     gcTime: REPOSITORIES_STALE_MS,
-    initialPageParam: 1,
-    queryFn: async ({ pageParam, signal }) => {
-      if (source === 'github-app')
-        return { repos: await githubAppService.listRepos({ signal }, instance), nextPage: null };
-      if (!service.listReposPage)
-        return { repos: await service.listRepos({ signal }), nextPage: null };
-      const page = await service.listReposPage(pageParam, { signal });
-      // A server that predates paging answers with a bare array.
-      return Array.isArray(page) ? { repos: page, nextPage: null } : page;
+    initialPageParam: null as string | null,
+    retry: false,
+    queryFn: async ({ pageParam, signal, client }): Promise<RepositoryPage> => {
+      const result =
+        source === 'github-app'
+          ? await githubAppService.discoverRepos(pageParam, search, { signal }, instance)
+          : await service.discoverRepos(pageParam, search, { signal });
+      // A backend predating the opt-in still returns its legacy bare array.
+      if (Array.isArray(result)) return { repos: result, nextCursor: null };
+      if (
+        !result ||
+        !Array.isArray(result.repos) ||
+        (result.nextCursor !== null &&
+          (typeof result.nextCursor !== 'string' || !result.nextCursor))
+      )
+        throw new Error('Invalid repository continuation. Refresh to restart discovery.');
+      const params =
+        client.getQueryData<InfiniteData<RepositoryPage, string | null>>(queryKey)?.pageParams ??
+        [];
+      const position = params.indexOf(pageParam);
+      const previous = pageParam === null ? [] : position < 0 ? params : params.slice(0, position);
+      if (
+        result.nextCursor !== null &&
+        (result.nextCursor === pageParam || previous.includes(result.nextCursor))
+      )
+        throw new Error('Repeated repository continuation. Refresh to restart discovery.');
+      return result;
     },
-    getNextPageParam: (last, pages) =>
-      pages.length < MAX_LIST_PAGES ? (last.nextPage ?? undefined) : undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
 
@@ -38,12 +68,5 @@ export function gitRepositorySearchQuery(
   instance: string | undefined,
   term: string,
 ) {
-  const service = getGitProviderService(provider, instance);
-  return queryOptions({
-    queryKey: qk.gitRepositorySearch(provider, instance, term),
-    staleTime: REPOSITORIES_STALE_MS,
-    gcTime: REPOSITORIES_STALE_MS,
-    enabled: Boolean(service.searchRepos && term.trim().length >= 3),
-    queryFn: ({ signal }) => service.searchRepos?.(term.trim(), { signal }) ?? Promise.resolve([]),
-  });
+  return repositoryQuery(provider, instance, 'oauth', term.trim());
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { dispatchPersona, composePersonaPrompt } from '../persona-dispatch.js';
-import { INVOKE_DIALECT_ANNEX } from '../stage-materializer.js';
+import { ARTIFACT_CONTENT_RULES, INVOKE_DIALECT_ANNEX } from '../stage-materializer.js';
 import { __test as runStageInternals } from '../commands/run-stage.js';
 import { toolsForRole } from '../mcp/server.js';
 
@@ -340,6 +340,46 @@ describe('dispatchPersona — process groups', () => {
   });
 });
 
+describe('dispatchPersona — AGENT.disallowedTools', () => {
+  const argsOf = async (overrides) => {
+    const capture = {};
+    await dispatchPersona({
+      ...baseDeps({ spawnFn: capturingSpawn(capture) }),
+      role: 'support',
+      personaScope: { agentRef: 'aidlc-support-agent' },
+      brief: 'brief',
+      ...overrides,
+    });
+    return capture.args.join(' ');
+  };
+
+  it("denies the block's tools when the caller passes none, as ensemble sessions do", async () => {
+    const args = await argsOf({ agentBlock: { disallowedTools: 'Task' } });
+
+    expect(args).toContain('--disallowedTools Agent');
+  });
+
+  it("passes the block's tools to the OpenCode session config", async () => {
+    const materializeOpenCodeConfig = vi.fn(async () => '{}');
+
+    await dispatchPersona({
+      ...baseDeps({ cli: 'opencode', materializeOpenCodeConfig }),
+      role: 'support',
+      personaScope: { agentRef: 'aidlc-support-agent' },
+      brief: 'brief',
+      agentBlock: { disallowedTools: 'Task' },
+    });
+
+    expect(materializeOpenCodeConfig.mock.calls[0][0].disallowedTools).toBe('Task');
+  });
+
+  it('lets an explicit null keep the full tool surface, as an unpinned reviewer does', async () => {
+    const args = await argsOf({ agentBlock: { disallowedTools: 'Task' }, disallowedTools: null });
+
+    expect(args).not.toContain('--disallowedTools');
+  });
+});
+
 // A persona session installs into the same workspace as the lead, so it carries
 // the same pnpm store locations (workspace.js redirectHeavyDirs).
 describe('dispatchPersona — redirect environment', () => {
@@ -379,10 +419,10 @@ describe('dispatchPersona — redirect environment', () => {
 describe('dispatchPersona — the trusted scope of a dispatched persona', () => {
   const POLICY = { summaryConfirmation: 'required', learnings: 'off' };
 
-  const scopeFor = async (role) => {
+  const scopeFor = async (role, deps = {}) => {
     const scopes = [];
     const res = await dispatchPersona({
-      ...baseDeps({ stageId: 'user-stories', stageAttempt: 2 }),
+      ...baseDeps({ stageId: 'user-stories', stageAttempt: 2, ...deps }),
       role,
       personaScope: { agentRef: 'aidlc-design-agent', policy: POLICY, checkpointOwner: false },
       persona: 'p',
@@ -408,6 +448,12 @@ describe('dispatchPersona — the trusted scope of a dispatched persona', () => 
       stageAttempt: 2,
     });
     expect(scope.reviewerAgent).toBeUndefined();
+  });
+
+  it('carries the validation revision, and omits it on the first run', async () => {
+    expect(await scopeFor('support', { validationRound: 2 })).toMatchObject({ validationRound: 2 });
+    expect(await scopeFor('support', { validationRound: 0 })).not.toHaveProperty('validationRound');
+    expect(await scopeFor('support')).not.toHaveProperty('validationRound');
   });
 
   it('keeps the reviewer identity on the reviewer role and pins no author identity', async () => {
@@ -453,6 +499,28 @@ describe('dispatchPersona — the trusted scope of a dispatched persona', () => 
       },
     });
     expect(scopes[0]).toMatchObject({ canAsk: false });
+  });
+});
+
+describe('composePersonaPrompt — artifact content rules', () => {
+  it('gives a persona session that writes artifacts the content rules', () => {
+    const prompt = composePersonaPrompt({
+      brief: 'b',
+      persona: 'p',
+      knowledge: 'k',
+      role: 'support',
+    });
+    expect(prompt).toContain(ARTIFACT_CONTENT_RULES);
+  });
+
+  it('leaves them out of the read-only reviewer prompt', () => {
+    const prompt = composePersonaPrompt({
+      brief: 'b',
+      persona: 'p',
+      knowledge: 'k',
+      role: 'reviewer',
+    });
+    expect(prompt).not.toContain(ARTIFACT_CONTENT_RULES);
   });
 });
 

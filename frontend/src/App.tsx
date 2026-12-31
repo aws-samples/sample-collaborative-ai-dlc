@@ -17,7 +17,14 @@ import { TRACKER_PROVIDERS } from './lib/trackerProviders';
 import { UnsavedChangesGuard } from './components/UnsavedChangesGuard';
 import { RouteFallback } from './components/RouteFallback';
 import { APP_ROUTES, type RouteEntry } from './routes/registry';
-import { AppShell, GitOAuthCallback, JiraCallback, SlackCallback, NotFound } from './routes/pages';
+import {
+  AppShell,
+  GitOAuthCallback,
+  JiraCallback,
+  SlackCallback,
+  TeamsAccountCallback,
+  NotFound,
+} from './routes/pages';
 // Side effect: starts the bounded prefetch scheduler.
 import './lib/prefetch';
 
@@ -59,14 +66,20 @@ function AppRouteTree() {
           <Route path="/login" element={<Login />} />
           <Route path="/auth/callback" element={<AuthCallback />} />
           {/* Git provider OAuth callbacks (GitHub, GitLab) — same shape,
-                  driven from the tracker registry. Jira differs (auth-gated +
-                  its own component) so it stays a separate route below. */}
+                  driven from the tracker registry. Jira has its own component
+                  and stays a separate route below. Every provider callback
+                  needs the signed-in person: the API stores a grant only for
+                  the account that started the authorization. */}
           {(['github-issues', 'gitlab-issues', 'bitbucket-issues', 'azure-devops'] as const).map(
             (id) => (
               <Route
                 key={id}
                 path={TRACKER_PROVIDERS[id].callbackPath}
-                element={<GitOAuthCallback trackerProviderId={id} />}
+                element={
+                  <ProtectedRoute>
+                    <GitOAuthCallback trackerProviderId={id} />
+                  </ProtectedRoute>
+                }
               />
             ),
           )}
@@ -75,6 +88,14 @@ function AppRouteTree() {
             element={
               <ProtectedRoute>
                 <SlackCallback personal />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/teams/account/callback"
+            element={
+              <ProtectedRoute>
+                <TeamsAccountCallback />
               </ProtectedRoute>
             }
           />

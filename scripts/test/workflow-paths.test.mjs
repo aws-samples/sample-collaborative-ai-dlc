@@ -8,6 +8,7 @@ import yaml from 'js-yaml';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
+const count = (text, pattern) => text.match(pattern)?.length ?? 0;
 const workflow = (name) => yaml.load(read(`.github/workflows/${name}`));
 
 // Tracked files only, so local .terraform/ and node_modules/ trees are skipped.
@@ -59,6 +60,31 @@ test('Terraform reads catalog and config files the workflow filters do not miss'
     uncovered('terraform.yml', reads).filter((path) => !NOT_WATCHED_BY_TERRAFORM.includes(path)),
     [],
   );
+});
+
+// A Terraform test reads a path relative to the configuration it tests: the
+// root for terraform/tests/, the module for terraform/modules/<name>/tests/.
+// A read outside terraform/ that the filters miss lets a pull request that
+// only changes that file merge green and break the next Terraform change.
+test('files outside terraform/ that Terraform tests read are in the workflow filters', () => {
+  // A call with an argument; `file()` in a comment is prose, not a read.
+  const anyRead = /(?<![\w])file\((?!\))/g;
+  const literalRead = /(?<![\w])file\("([^"$]+)"\)/g;
+  const sample =
+    '# with file() below\nfile("../a.json") file(var.b) templatefile("c") filesha256("d")';
+  assert.equal(count(sample, anyRead), 2);
+  assert.equal([...sample.matchAll(literalRead)].length, 1);
+  const reads = new Set();
+  for (const file of filesUnder('terraform', /\.tftest\.hcl$/)) {
+    const base = posix.dirname(posix.dirname(file));
+    const text = read(file);
+    const literal = [...text.matchAll(literalRead)];
+    // A path in a variable or a template is not seen here: write it out.
+    assert.equal(literal.length, count(text, anyRead), `${file} reads a computed path`);
+    for (const [, path] of literal) reads.add(posix.normalize(posix.join(base, path)));
+  }
+  const outside = [...reads].filter((path) => !path.startsWith('terraform/')).toSorted();
+  assert.deepEqual(uncovered('terraform.yml', outside), []);
 });
 
 test('every Terraform test file has a step in the Terraform workflow', () => {
